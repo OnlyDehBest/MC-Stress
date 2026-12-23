@@ -20,17 +20,20 @@ impl EntityStore {
         Ok(())
     }
 
-    pub fn relative_move(&mut self, body: &[u8], stepped: bool) -> io::Result<()> {
+    pub fn relative_move(&mut self, body: &[u8], protocol: i32) -> io::Result<()> {
         let mut reader = PayloadReader::new(body);
         let id = reader.read_varint()?;
         let Some(position) = self.entities.get_mut(&id) else {
             return Ok(());
         };
-        let steps = if stepped {
+        let steps = if protocol >= 777 {
             reader.read_varint()? >> 1
         } else {
             0
         };
+        if protocol >= 778 && steps > 0 {
+            reader.read_u8()?;
+        }
         for _ in 0..steps.max(1) {
             if steps > 0 {
                 reader.read_varint()?;
@@ -124,7 +127,7 @@ mod tests {
         for delta in [4096i16, 0, 0] {
             movement.extend_from_slice(&delta.to_be_bytes());
         }
-        store.relative_move(&movement, false).unwrap();
+        store.relative_move(&movement, 776).unwrap();
         assert_eq!(
             store.nearest([0.0, 64.0, 0.0], 5.0),
             Some((2, [3.0, 64.0, 0.0]))
@@ -142,10 +145,12 @@ mod tests {
             step.extend_from_slice(&delta.to_be_bytes());
         }
         let movement = [vec![2, 2 << 1], step.repeat(2)].concat();
-        store.relative_move(&movement, true).unwrap();
+        store.relative_move(&movement, 777).unwrap();
+        let movement = [vec![2, 2 << 1, 0], step.repeat(2)].concat();
+        store.relative_move(&movement, 778).unwrap();
         assert_eq!(
             store.nearest([0.0, 64.0, 0.0], 5.0),
-            Some((2, [2.0, 64.0, 0.0]))
+            Some((2, [4.0, 64.0, 0.0]))
         );
     }
 }

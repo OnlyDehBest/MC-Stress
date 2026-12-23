@@ -25,7 +25,7 @@ There are no headless game clients and no Node runtime. Each bot is a small asyn
 ## Features
 
 - **Raw protocol clients**: handshake, login, configuration and play states implemented by hand on tokio, with compression, keep-alives, pings, teleport confirms, chunk batch acknowledgements, resource packs, respawn and reconfiguration handled per bot.
-- **Multi-protocol**: 1.20.2 to 26.3. The server version is detected through Server List Ping, or you can pin a protocol manually.
+- **Multi-protocol**: 1.20.2 to 26.4.1. The server version is detected through Server List Ping, or you can pin a protocol manually.
 - **World simulation**: bots parse the chunks they receive, apply gravity and collisions, find paths with A*, avoid hazards, step, jump and swim.
 - **Player activity**: chat, commands, arm swings, block mining, attacks on nearby mobs and item use, each on a timer.
 - **Seven bot models**: from a parked connection to a sprinting explorer that streams fresh chunks.
@@ -137,17 +137,21 @@ Listed from lightest to heaviest server cost:
 | 1.21.3 | 768 | | 26.1 | 775 |
 | 1.21.4 | 769 | | 26.2 | 776 |
 | 1.21.5 | 770 | | 26.3 | 777 |
+| | | | 26.4 | 778 |
+| | | | 26.4.1 | 779 |
 
-Checked against live Paper servers: 1.20.4, 1.21.1, 1.21.4, 1.21.8, 1.21.11, 26.1.2, 26.2 and 26.3. The other rows use packet tables that have not been run against a server.
+Checked against live Paper servers: 1.20.4, 1.21.1, 1.21.4, 1.21.8, 1.21.11, 26.1.2, 26.2, 26.3, 26.4 and 26.4.1. The other rows use packet tables that have not been run against a server.
 
-If the server reports a protocol that is not in the table, MC-Stress uses the closest older one, which works only if the server accepts it (ViaVersion / ViaBackwards). 26.4 changes the login flow and is not supported yet.
+If the server reports a protocol that is not in the table, MC-Stress uses the closest older one, which works only if the server accepts it (ViaVersion / ViaBackwards). 
+
+New 26.4 servers ship with `white-list=true`: set it to `false` on the test server, or every bot that is not an operator is kicked with `not_whitelisted`.
 
 ### Adding a version
 
 Packet IDs, block collision shapes and entity categories are generated into `src/versions/tables.rs`; do not edit that file by hand.
 
 ```bash
-JAVA_HOME=/path/to/jdk-25 tools/official.py out 26.1.2 26.2 26.3
+JAVA_HOME=/path/to/jdk-25 tools/official.py out 26.1.2 26.2 26.3 26.4 26.4.1
 tools/generate.py path/to/minecraft-data/data out
 ```
 

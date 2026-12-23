@@ -9,7 +9,10 @@ VERSIONS = [
     ("1.21.8", 772), ("1.21.9", 773), ("1.21.11", 774),
 ]
 
-OFFICIAL = [("26.1", "26.1.2", 775), ("26.2", "26.2", 776), ("26.3", "26.3", 777)]
+OFFICIAL = [
+    ("26.1", "26.1.2", 775), ("26.2", "26.2", 776), ("26.3", "26.3", 777),
+    ("26.4", "26.4", 778), ("26.4.1", "26.4.1", 779),
+]
 
 CROSS_CHECK = ("26.1", "26.1.2")
 
@@ -110,7 +113,7 @@ PACKETS = {
 HAZARDS = {
     "water", "lava", "fire", "soul_fire", "cactus", "sweet_berry_bush", "powder_snow",
     "magma_block", "campfire", "soul_campfire", "cobweb", "wither_rose", "nether_portal",
-    "end_portal", "bubble_column", "pointed_dripstone",
+    "end_portal", "bubble_column", "pointed_dripstone", "icicle", "brittle_ice",
 }
 
 LIQUIDS = {"water", "bubble_column", "kelp", "kelp_plant", "seagrass", "tall_seagrass"}

@@ -18,6 +18,7 @@ const LOGIN_COOKIE_REQUEST: i32 = 0x05;
 const LOGIN_PLUGIN_RESPONSE: i32 = 0x02;
 const LOGIN_ACKNOWLEDGED: i32 = 0x03;
 const LOGIN_COOKIE_RESPONSE: i32 = 0x04;
+const COMPRESSION_OPTION: u8 = 0x02;
 const CHUNKS_PER_TICK: f32 = 25.0;
 
 const TICK_WORK_SAMPLE: i32 = 1;
@@ -29,7 +30,14 @@ impl Session {
         with_body(&frame, |body| {
             let mut reader = PayloadReader::new(body);
             match id {
-                LOGIN_COMPRESSION => self.connection.set_threshold(reader.read_varint()?),
+                LOGIN_COMPRESSION => {
+                    let threshold = reader.read_varint()?;
+                    if self.config.spec.compresses_after_login_ack() {
+                        self.compression_threshold = Some(threshold);
+                    } else {
+                        self.connection.set_threshold(threshold);
+                    }
+                }
                 LOGIN_PLUGIN_REQUEST => {
                     let mut response = Vec::new();
                     write_varint(&mut response, reader.read_varint()?);
@@ -43,7 +51,13 @@ impl Session {
         })?;
         match id {
             LOGIN_SUCCESS => {
+                let options = with_body(&frame, |body| Ok(body.last().copied()))?;
                 self.connection.send(LOGIN_ACKNOWLEDGED, &[]);
+                if let Some(threshold) = self.compression_threshold.take() {
+                    if options.is_some_and(|options| options & COMPRESSION_OPTION != 0) {
+                        self.connection.set_threshold(threshold);
+                    }
+                }
                 self.phase = Phase::Configuration;
                 self.send_brand();
                 self.send_client_information(self.config.spec.cfg_out.client_information);
@@ -189,7 +203,7 @@ impl Session {
             } else if id == ids.spawn_entity {
                 self.entities.spawn(body, |kind| spec.is_attackable(kind))?;
             } else if id == ids.entity_move || id == ids.entity_move_look {
-                self.entities.relative_move(body, spec.protocol >= 777)?;
+                self.entities.relative_move(body, spec.protocol)?;
             } else if id == ids.entity_sync && spec.protocol >= 777 {
                 self.entities.path_move(body)?;
             } else if id == ids.entity_teleport || id == ids.entity_sync {

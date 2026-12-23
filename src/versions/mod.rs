@@ -24,6 +24,10 @@ impl ProtocolSpec {
         }
     }
 
+    pub fn compresses_after_login_ack(&self) -> bool {
+        self.protocol >= 778
+    }
+
     pub fn stop_digging_action(&self) -> u8 {
         if self.protocol >= 777 {
             3
@@ -97,5 +101,11 @@ mod tests {
         assert_eq!(closest_spec(9999).protocol, newest().protocol);
         assert_eq!(closest_spec(774).protocol, 774);
         assert_eq!(closest_spec(763).protocol, 764);
+    }
+
+    #[test]
+    fn latest_release_is_supported() {
+        assert_eq!(spec_for(779).map(|spec| spec.name), Some("26.4.1"));
+        assert_eq!(spec_for(778).map(|spec| spec.name), Some("26.4"));
     }
 }

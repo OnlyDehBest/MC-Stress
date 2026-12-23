@@ -152,7 +152,11 @@ pub fn parse_column(protocol: i32, body: &[u8]) -> io::Result<Column> {
             data.read_i16()?;
         }
         let blocks = read_container(&mut data, protocol, CELLS, 4, 8)?;
-        read_container(&mut data, protocol, 64, 1, 3)?;
+        if protocol >= 778 {
+            read_container(&mut data, protocol, CELLS, 1, 8)?;
+        } else {
+            read_container(&mut data, protocol, 64, 1, 3)?;
+        }
         sections.push(Arc::new(blocks));
     }
     if sections.is_empty() {
@@ -340,6 +344,26 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn per_block_biomes_are_consumed_since_26_4() {
+        let mut data = Vec::new();
+        for state in [5u8, 9] {
+            data.extend_from_slice(&[0, 1, 0, 0, 0, state, 1, 2, 0, 1]);
+            data.extend_from_slice(&[0; 64 * 8]);
+        }
+        let mut body = vec![0; 8];
+        body.push(0);
+        crate::protocol::write_varint(&mut body, data.len() as i32);
+        body.extend_from_slice(&data);
+        let column = parse_column(779, &body).unwrap();
+        let states: Vec<u16> = column
+            .sections
+            .iter()
+            .map(|section| section.get(0))
+            .collect();
+        assert_eq!(states, [5, 9]);
+    }
     use crate::protocol::write_varint;
 
     fn chunk_body(protocol: i32) -> Vec<u8> {
