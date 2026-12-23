@@ -55,6 +55,17 @@ On startup MC-Stress generates a random access key and prints a **private link**
 
 Open the link once: the browser keeps the key in a cookie, so you can bookmark the dashboard. Requests without the key get `401 Access denied`, including the API and the WebSocket. Set the target server and press **Start**. Stop MC-Stress with `Ctrl+C`.
 
+### Windows
+
+Double-click `mc-stress.exe`: a console opens with the private link and the dashboard opens in your browser. Closing the console stops the tool. To build the executable yourself, run `cargo build --release` on Windows, or cross-compile from Linux with `gcc-mingw-w64-x86-64` installed:
+
+```bash
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+The executable is not signed, so Windows SmartScreen asks for confirmation the first time.
+
 | Environment variable | Effect |
 |---|---|
 | `PORT=8080` | Listen on another port (default `3000`) |

@@ -62,9 +62,16 @@ async fn main() {
         .and_then(|value| value.parse().ok())
         .unwrap_or(3000);
     let address = SocketAddr::from(([0, 0, 0, 0], port));
-    let listener = TcpListener::bind(address).await.expect("bind");
+    let listener = match TcpListener::bind(address).await {
+        Ok(listener) => listener,
+        Err(error) => browser::fail(&format!(
+            "Cannot listen on port {port}: {error}. Close the program using it or set PORT."
+        )),
+    };
     browser::announce(port, key.value());
-    axum::serve(listener, app).await.expect("serve");
+    if let Err(error) = axum::serve(listener, app).await {
+        browser::fail(&format!("The dashboard stopped: {error}"));
+    }
 }
 
 fn spawn_metrics_loop(swarm: Arc<BotSwarm>) {

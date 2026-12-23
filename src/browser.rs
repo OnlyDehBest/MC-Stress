@@ -32,11 +32,24 @@ pub fn announce(port: u16, key: &str) {
 }
 
 fn link(url: &str) -> String {
-    if std::io::stdout().is_terminal() {
+    if std::io::stdout().is_terminal() && supports_hyperlinks() {
         format!("\x1b]8;;{url}\x1b\\\x1b[4m{url}\x1b[24m\x1b]8;;\x1b\\")
     } else {
         url.to_string()
     }
+}
+
+fn supports_hyperlinks() -> bool {
+    !cfg!(target_os = "windows") || std::env::var_os("WT_SESSION").is_some()
+}
+
+pub fn fail(message: &str) -> ! {
+    eprintln!("\n  {message}\n");
+    if cfg!(target_os = "windows") && std::io::stdin().is_terminal() {
+        eprintln!("  Press Enter to close.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+    std::process::exit(1);
 }
 
 fn outbound_ip() -> Option<IpAddr> {
