@@ -34,6 +34,10 @@ fn span(center: f64) -> std::ops::RangeInclusive<i32> {
     (center - HALF_WIDTH + EPSILON).floor() as i32..=(center + HALF_WIDTH - EPSILON).floor() as i32
 }
 
+fn covered(world: &World, x: f64, z: f64) -> bool {
+    span(x).all(|block_x| span(z).all(|block_z| world.is_loaded(block_x, block_z)))
+}
+
 fn obstacle(world: &World, x: f64, y: f64, z: f64) -> Option<f64> {
     let mut highest: Option<f64> = None;
     for block_x in span(x) {
@@ -142,7 +146,7 @@ impl Body {
         }
         let x = self.x + step_x;
         let z = self.z + step_z;
-        if !world.is_loaded(x.floor() as i32, z.floor() as i32) {
+        if !covered(world, x, z) {
             return Outcome::Blocked;
         }
         let Some(top) = obstacle(world, x, self.y, z) else {
@@ -282,6 +286,15 @@ mod tests {
         player.velocity_y = 0.333;
         player.tick(&world, 0.054, 0.209);
         assert_eq!((player.x, player.z), (1.262 + 0.054, 0.616));
+    }
+
+    #[test]
+    fn the_hitbox_never_reaches_into_an_unloaded_chunk() {
+        let world = World::flat(63, 0);
+        let mut player = body(15.6, 64.0, 8.5);
+        assert_eq!(player.tick(&world, 0.2, 0.0), Outcome::Blocked);
+        assert_eq!(player.x, 15.6);
+        assert_eq!(player.tick(&world, -0.2, 0.0), Outcome::Moved);
     }
 
     #[test]

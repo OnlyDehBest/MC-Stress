@@ -146,6 +146,16 @@ If the server reports a protocol that is not in the table, MC-Stress uses the cl
 
 New 26.4 servers ship with `white-list=true`: set it to `false` on the test server, or every bot that is not an operator is kicked with `not_whitelisted`.
 
+### Behind a proxy
+
+A proxy such as Velocity reports its own newest version, not the one of the backend servers. When the server answers for several versions, auto detection joins once as `Bot_0` and, if it is turned away for the wrong version, switches to the version named in the kick. Set `login-ratelimit = 0` in `velocity.toml`, or most bots are refused.
+
+SRV records are not resolved: enter the real address and port of the server.
+
+### Folia
+
+Bots work on Folia, but it does not send tick-time samples, so there is no MSPT. Read the region tick times on the server.
+
 ### Adding a version
 
 Packet IDs, block collision shapes and entity categories are generated into `src/versions/tables.rs`; do not edit that file by hand.

@@ -81,7 +81,9 @@ fn spawn_metrics_loop(swarm: Arc<BotSwarm>) {
         loop {
             tick.tick().await;
             let status = match swarm.endpoint().await {
-                Some((host, port)) => slp::ping(&host, port).await.ok(),
+                Some((address, host)) => slp::ping(address, &host, versions::PING_PROTOCOL)
+                    .await
+                    .ok(),
                 None => None,
             };
             swarm.publish(status).await;

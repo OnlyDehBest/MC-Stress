@@ -3,6 +3,7 @@ mod outbound;
 
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +25,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const JOIN_TIMEOUT: Duration = Duration::from_secs(60);
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(50);
+const PROBE_POLL: Duration = Duration::from_millis(50);
 
+#[derive(Clone)]
 pub struct BotConfig {
     pub host: String,
     pub port: u16,
@@ -117,6 +120,23 @@ pub async fn run_bot(config: Arc<BotConfig>, id: u64, username: String, swarm: A
     swarm.stats.tps.release(id);
     swarm.stats.mspt.release(id);
     swarm.report(&username, ending);
+}
+
+pub async fn probe_join(config: Arc<BotConfig>, username: &str) -> Option<String> {
+    let scratch = BotSwarm::new();
+    let mut session = Session::open(config, 0, scratch.clone()).await.ok()?;
+    let joined = async {
+        while scratch.stats.connected.load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(PROBE_POLL).await;
+        }
+    };
+    tokio::select! {
+        ending = session.run(username) => match ending {
+            Ending::Kicked(reason) => Some(reason),
+            Ending::Failed(_) => None,
+        },
+        () = joined => None,
+    }
 }
 
 impl Session {

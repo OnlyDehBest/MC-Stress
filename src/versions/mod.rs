@@ -52,12 +52,37 @@ pub fn newest() -> &'static ProtocolSpec {
     &SPECS[SPECS.len() - 1]
 }
 
-pub fn closest_spec(protocol: i32) -> &'static ProtocolSpec {
-    SPECS
-        .iter()
-        .rev()
-        .find(|spec| spec.protocol <= protocol)
-        .unwrap_or(&SPECS[0])
+pub fn oldest() -> &'static ProtocolSpec {
+    &SPECS[0]
+}
+
+pub fn named_in(reason: &str) -> Option<&'static ProtocolSpec> {
+    let lower = reason.to_ascii_lowercase();
+    if !lower.contains("outdated") && !lower.contains("incompatible") {
+        return None;
+    }
+    lower
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .map(|token| token.trim_matches('.'))
+        .find_map(|token| {
+            SPECS.iter().find(|spec| spec.name == token).or_else(|| {
+                SPECS.iter().rev().find(|spec| {
+                    token
+                        .strip_prefix(spec.name)
+                        .is_some_and(|rest| rest.starts_with('.'))
+                })
+            })
+        })
+}
+
+pub fn closest_spec(protocol: i32) -> Option<&'static ProtocolSpec> {
+    (protocol > 0).then(|| {
+        SPECS
+            .iter()
+            .rev()
+            .find(|spec| spec.protocol <= protocol)
+            .unwrap_or(&SPECS[0])
+    })
 }
 
 pub fn supported_list() -> String {
@@ -98,9 +123,29 @@ mod tests {
 
     #[test]
     fn newer_server_uses_newest_known() {
-        assert_eq!(closest_spec(9999).protocol, newest().protocol);
-        assert_eq!(closest_spec(774).protocol, 774);
-        assert_eq!(closest_spec(763).protocol, 764);
+        let closest = |protocol| closest_spec(protocol).map(|spec| spec.protocol);
+        assert_eq!(closest(9999), Some(newest().protocol));
+        assert_eq!(closest(774), Some(774));
+        assert_eq!(closest(763), Some(764));
+    }
+
+    #[test]
+    fn a_version_mismatch_kick_names_the_real_version() {
+        let named = |reason| named_in(reason).map(|spec| spec.name);
+        let proxy = "Unable to connect to a: Outdated server! I'm still on 1.21.11";
+        assert_eq!(named(proxy), Some("1.21.11"));
+        let json = r#"{"translate":"multiplayer.disconnect.incompatible","with":["1.21.1"]}"#;
+        assert_eq!(named(json), Some("1.21.1"));
+        assert_eq!(named("Outdated client! Please use 26.1.2."), Some("26.1"));
+        assert_eq!(named("Outdated client! Please use 26.4.1"), Some("26.4.1"));
+        assert_eq!(named("Outdated server! I'm still on 1.8.9"), None);
+        assert_eq!(named("You are banned until 26.4"), None);
+    }
+
+    #[test]
+    fn a_hidden_protocol_is_never_guessed() {
+        assert!(closest_spec(-1).is_none());
+        assert!(closest_spec(0).is_none());
     }
 
     #[test]

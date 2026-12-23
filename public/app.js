@@ -65,7 +65,8 @@ function renderStats(s) {
 function renderMspt(s) {
   const tile = $('k-mspt');
   if (s.mspt == null) {
-    const hint = !s.running || !s.alive ? '' : s.msptAvailable ? 'needs op' : 'needs 1.20.5+';
+    const folia = /folia/i.test(s.server?.name ?? '');
+    const hint = !s.running || !s.alive ? '' : folia ? 'not on Folia' : s.msptAvailable ? 'needs op' : 'needs 1.20.5+';
     tile.innerHTML = hint ? `—<small> ${hint}</small>` : '—';
     tile.className = 'sv';
     return;

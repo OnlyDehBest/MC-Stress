@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -8,7 +9,7 @@ use tokio::sync::{broadcast, oneshot, Mutex};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{interval, MissedTickBehavior};
 
-use crate::bot::{run_bot, BotConfig, Ending};
+use crate::bot::{probe_join, run_bot, BotConfig, Ending};
 use crate::breaking::BreakingPoint;
 use crate::model::BotModel;
 use crate::stats::Stats;
@@ -68,7 +69,7 @@ impl Default for StartRequest {
 struct Run {
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
-    endpoint: (String, u16),
+    endpoint: (SocketAddr, String),
     version: String,
     reports_tick_times: bool,
 }
@@ -153,8 +154,18 @@ impl BotSwarm {
         };
         if first {
             self.log(format!("{username}: {reason}"));
-            if reason.to_ascii_lowercase().contains("throttl") {
+            let lower = reason.to_ascii_lowercase();
+            if lower.contains("throttl") {
                 self.log("Hint: set settings.connection-throttle to -1 in bukkit.yml, or raise the interval.".into());
+            }
+            if lower.contains("spam") {
+                self.log("Hint: the server anti-spam kicks bots that chat too often: raise the action interval.".into());
+            }
+            if lower.contains("too fast") {
+                self.log(
+                    "Hint: set login-ratelimit to 0 in velocity.toml, or raise the interval."
+                        .into(),
+                );
             }
         }
     }
@@ -172,12 +183,10 @@ impl BotSwarm {
         }
 
         let host = request.host.trim().to_string();
-        let address = tokio::net::lookup_host((host.as_str(), request.port))
+        let address = slp::reachable_address((host.as_str(), request.port))
             .await
-            .map_err(|error| format!("Cannot resolve {host}: {error}"))?
-            .next()
-            .ok_or_else(|| format!("Cannot resolve {host}"))?;
-        let spec = self.resolve_spec(&request, &host).await?;
+            .map_err(|error| format!("Server not reachable: {error}"))?;
+        let spec = self.resolve_spec(&request, address, &host).await?;
 
         let nickname: String = request
             .nickname
@@ -193,7 +202,7 @@ impl BotSwarm {
         let step = request.step.max(1);
         let interval_ms = request.interval_ms.max(250);
         let model = BotModel::parse(&request.mode);
-        let config = Arc::new(BotConfig {
+        let mut config = BotConfig {
             host: host.clone(),
             port: request.port,
             address,
@@ -208,7 +217,12 @@ impl BotSwarm {
             attack: request.attack,
             interact: request.interact,
             action_interval: Duration::from_millis(request.action_interval_ms.max(500)),
-        });
+        };
+        if request.protocol.is_none() {
+            config.spec = self.confirm_spec(&config, &nickname).await;
+        }
+        let spec = config.spec;
+        let config = Arc::new(config);
 
         let actions: Vec<&str> = [
             (config.chat_message.is_some(), "chat"),
@@ -254,7 +268,7 @@ impl BotSwarm {
         *run = Some(Run {
             stop,
             task,
-            endpoint: (host, request.port),
+            endpoint: (address, host),
             version: format!("{} ({})", spec.name, spec.protocol),
             reports_tick_times: spec.play_in.debug_sample >= 0,
         });
@@ -293,6 +307,7 @@ impl BotSwarm {
     async fn resolve_spec(
         &self,
         request: &StartRequest,
+        address: SocketAddr,
         host: &str,
     ) -> Result<&'static ProtocolSpec, String> {
         if let Some(protocol) = request.protocol {
@@ -303,9 +318,9 @@ impl BotSwarm {
                 )
             });
         }
-        let status = slp::ping(host, request.port)
+        let status = slp::ping(address, host, versions::PING_PROTOCOL)
             .await
-            .map_err(|error| format!("Server not reachable: {error}"))?;
+            .map_err(|error| format!("Version detection failed: {error}"))?;
         let name = status.version_name.unwrap_or_else(|| "?".into());
         let protocol = status
             .protocol
@@ -314,12 +329,34 @@ impl BotSwarm {
             self.log(format!("Detected version: {name} (protocol {protocol})."));
             return Ok(spec);
         }
-        let spec = versions::closest_spec(protocol);
+        let spec = versions::closest_spec(protocol).ok_or_else(|| {
+            format!("The server hides its protocol ({name} reports {protocol}): use manual protocol mode.")
+        })?;
         self.log(format!(
             "Protocol {protocol} ({name}) is not in the table: using {} ({}). It works only if the server accepts that client version (ViaVersion/ViaBackwards).",
             spec.name, spec.protocol
         ));
         Ok(spec)
+    }
+
+    async fn confirm_spec(&self, config: &BotConfig, nickname: &str) -> &'static ProtocolSpec {
+        let oldest = versions::oldest().protocol;
+        let echoes_client = slp::ping(config.address, &config.host, oldest)
+            .await
+            .is_ok_and(|status| status.protocol == Some(oldest));
+        if !echoes_client || config.spec.protocol == oldest {
+            return config.spec;
+        }
+        self.log("The server answers for several versions: checking with a test join.".into());
+        let kick = probe_join(Arc::new(config.clone()), &bot_name(nickname, 0)).await;
+        let Some(spec) = kick.as_deref().and_then(versions::named_in) else {
+            return config.spec;
+        };
+        self.log(format!(
+            "The server behind it runs {}: using protocol {}.",
+            spec.name, spec.protocol
+        ));
+        spec
     }
 
     pub async fn stop(&self) {
@@ -341,7 +378,7 @@ impl BotSwarm {
         }
     }
 
-    pub async fn endpoint(&self) -> Option<(String, u16)> {
+    pub async fn endpoint(&self) -> Option<(SocketAddr, String)> {
         self.run
             .lock()
             .await
@@ -379,7 +416,7 @@ impl BotSwarm {
             .unzip();
         let mspt = stats.mspt.current().filter(|_| running && connected > 0);
         let server = status.map(|status| {
-            serde_json::json!({ "latency": status.latency_ms, "online": status.online, "max": status.max })
+            serde_json::json!({ "latency": status.latency_ms, "online": status.online, "max": status.max, "name": status.version_name })
         });
         self.broadcast(
             serde_json::json!({
