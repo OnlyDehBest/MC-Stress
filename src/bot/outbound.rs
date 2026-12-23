@@ -9,6 +9,7 @@ use super::{Dig, Session};
 const EYE_HEIGHT: f64 = 1.62;
 const ATTACK_RANGE: f64 = 3.0;
 const DIG_STOP_TICKS: u32 = 30;
+const SUBSCRIBE_EVERY_TICKS: u32 = 100;
 const DIG_GIVE_UP_TICKS: u32 = 200;
 const MAX_CHAT: usize = 256;
 const LOADED_FALLBACK_TICKS: u32 = 60;
@@ -26,6 +27,7 @@ impl Session {
         }
         self.confirm_teleports();
         self.announce_loaded();
+        self.subscribe_tick_times();
 
         let intent = if self.dig.is_some() {
             Intent::default()
@@ -64,6 +66,17 @@ impl Session {
         player.loaded_sent
             || (player.ticks_since_spawn >= SETTLE_TICKS && surrounded)
             || player.ticks_since_spawn > LOADED_FALLBACK_TICKS
+    }
+
+    fn subscribe_tick_times(&mut self) {
+        if self.player.ticks_since_spawn % SUBSCRIBE_EVERY_TICKS != SETTLE_TICKS
+            || !self.swarm.stats.mspt.wants_samples_from(self.id)
+        {
+            return;
+        }
+        let spec = self.config.spec;
+        self.connection
+            .send(spec.play_out.debug_subscribe, spec.tick_time_subscription());
     }
 
     fn confirm_teleports(&mut self) {

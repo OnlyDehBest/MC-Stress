@@ -20,6 +20,9 @@ const LOGIN_ACKNOWLEDGED: i32 = 0x03;
 const LOGIN_COOKIE_RESPONSE: i32 = 0x04;
 const CHUNKS_PER_TICK: f32 = 25.0;
 
+const TICK_WORK_SAMPLE: i32 = 1;
+const TICK_TIME_SAMPLE_TYPE: i32 = 0;
+
 impl Session {
     pub(super) fn receive_login(&mut self, frame: Frame) -> Result<(), Ending> {
         let id = frame.packet_id()?;
@@ -126,6 +129,7 @@ impl Session {
                 ids.position,
                 ids.health,
                 ids.time,
+                ids.debug_sample,
                 ids.resource_pack,
                 ids.cookie_request,
                 ids.start_configuration,
@@ -159,6 +163,8 @@ impl Session {
                 }
             } else if id == ids.time {
                 self.swarm.stats.tps.report(self.id, reader.read_i64()?);
+            } else if id == ids.debug_sample {
+                self.record_tick_time(&mut reader)?;
             } else if id == ids.resource_pack {
                 self.accept_resource_pack(out.resource_pack, &mut reader)?;
             } else if id == ids.cookie_request {
@@ -221,6 +227,23 @@ impl Session {
                 section_z * 16 + ((record >> 4) & 0xF) as i32,
                 (record >> 12) as u16,
             );
+        }
+        Ok(())
+    }
+
+    fn record_tick_time(&mut self, reader: &mut PayloadReader) -> io::Result<()> {
+        let count = reader.read_varint()?;
+        let mut tick_work = None;
+        for index in 0..count {
+            let value = reader.read_i64()?;
+            if index == TICK_WORK_SAMPLE {
+                tick_work = Some(value);
+            }
+        }
+        if reader.read_varint()? == TICK_TIME_SAMPLE_TYPE {
+            if let Some(nanos) = tick_work {
+                self.swarm.stats.mspt.report(self.id, nanos);
+            }
         }
         Ok(())
     }

@@ -29,7 +29,7 @@ There are no headless game clients and no Node runtime. Each bot is a small asyn
 - **World simulation**: bots parse the chunks they receive, apply gravity and collisions, find paths with A*, avoid hazards, step, jump and swim.
 - **Player activity**: chat, commands, arm swings, block mining, attacks on nearby mobs and item use, each on a timer.
 - **Seven bot models**: from a parked connection to a sprinting explorer that streams fresh chunks.
-- **Live dashboard**: bots online and moving, server TPS, ping, kicks and errors, chunks received, position corrections and a load-over-time chart, pushed over WebSocket every second.
+- **Live dashboard**: bots online and moving, server TPS and MSPT, ping, kicks and errors, chunks received and a load-over-time chart, pushed over WebSocket every second.
 - **Breaking-point detection**: flags the load at which the server stays below 18 TPS, ping exceeds twice the baseline plus 60 ms, or bots start being kicked or lost.
 - **Private link**: a random access key protects the dashboard, so you can reach it safely from your phone.
 - **Single binary**: the dashboard is embedded at compile time, with nothing extra to deploy.
@@ -73,6 +73,7 @@ PORT=8080 MC_STRESS_KEY=myLongSecretKey123 cargo run --release
 - Whitelist off (recent servers enable it by default).
 - `max-players` at least as high as the number of bots.
 - `connection-throttle: -1` in `bukkit.yml`, otherwise fast ramps from one IP are refused.
+- Optional, for MSPT on the dashboard (1.20.5+): give one bot operator rights (`op Bot_1`). The server sends tick times to operators only. In offline mode anyone can join with that name, so `deop` it after the test.
 - Bots follow vanilla-like movement, but anti-cheat plugins have not been tested against them. Exempt the bot nickname or disable the movement checks if you see kicks.
 
 > Only stress-test servers you own or are authorised to test.

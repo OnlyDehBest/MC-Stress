@@ -16,6 +16,14 @@ pub struct ProtocolSpec {
 }
 
 impl ProtocolSpec {
+    pub fn tick_time_subscription(&self) -> &'static [u8] {
+        if self.protocol >= 773 {
+            &[1, 0]
+        } else {
+            &[0]
+        }
+    }
+
     pub fn stop_digging_action(&self) -> u8 {
         if self.protocol >= 777 {
             3
@@ -68,6 +76,19 @@ mod tests {
             assert!(spec.play_in.keep_alive >= 0, "{}", spec.name);
             assert!(spec.play_out.chunk_batch_received >= 0, "{}", spec.name);
             assert!(!spec.blocks.is_empty(), "{}", spec.name);
+            let has_tick_times = spec.protocol >= 766;
+            assert_eq!(
+                spec.play_in.debug_sample >= 0,
+                has_tick_times,
+                "{}",
+                spec.name
+            );
+            assert_eq!(
+                spec.play_out.debug_subscribe >= 0,
+                has_tick_times,
+                "{}",
+                spec.name
+            );
         }
     }
 

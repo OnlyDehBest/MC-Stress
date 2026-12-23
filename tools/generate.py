@@ -77,9 +77,11 @@ PACKETS = {
         ("entity_teleport", "entity_teleport"),
         ("entity_sync", "sync_entity_position"),
         ("entity_destroy", "entity_destroy"),
+        ("debug_sample", "debug_sample"),
     ],
     ("play", "toServer", "play_out"): [
         ("confirm_teleport", "teleport_confirm"),
+        ("debug_subscribe", "debug_subscription_request|debug_sample_subscription"),
         ("chat_command", "chat_command"),
         ("chat_message", "chat_message"),
         ("chunk_batch_received", "chunk_batch_received"),

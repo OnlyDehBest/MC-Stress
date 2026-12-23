@@ -43,9 +43,7 @@ function renderStats(s) {
   const tps = $('k-tps');
   tps.textContent = s.tps == null ? '—' : s.tps.toFixed(1);
   tps.className = 'sv ' + (s.tps == null ? '' : s.tps >= 19 ? 'ok' : s.tps >= 15 ? 'med' : 'crit');
-  const corrections = $('k-corr');
-  corrections.textContent = s.corrections ?? 0;
-  corrections.className = 'sv ' + ((s.corrections ?? 0) > 0 ? 'med' : '');
+  renderMspt(s);
   $('k-version').textContent = s.version ? s.version.split(' (')[0] : '—';
   if (s.version) $('engine').textContent = 'raw · ' + s.version;
 
@@ -62,6 +60,18 @@ function renderStats(s) {
     if (history.bots.length > MAX) { history.bots.shift(); history.lat.shift(); }
     drawChart();
   }
+}
+
+function renderMspt(s) {
+  const tile = $('k-mspt');
+  if (s.mspt == null) {
+    const hint = !s.running || !s.alive ? '' : s.msptAvailable ? 'needs op' : 'needs 1.20.5+';
+    tile.innerHTML = hint ? `—<small> ${hint}</small>` : '—';
+    tile.className = 'sv';
+    return;
+  }
+  tile.innerHTML = `${s.mspt.toFixed(1)}<small> ms · max ${Math.round(s.msptMax)}</small>`;
+  tile.className = 'sv ' + (s.mspt < 40 ? 'ok' : s.mspt < 50 ? 'med' : 'crit');
 }
 
 function make(tag, attrs) {

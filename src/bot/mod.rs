@@ -114,6 +114,7 @@ pub async fn run_bot(config: Arc<BotConfig>, id: u64, username: String, swarm: A
         Err(ending) => ending,
     };
     swarm.stats.tps.release(id);
+    swarm.stats.mspt.release(id);
     swarm.report(&username, ending);
 }
 

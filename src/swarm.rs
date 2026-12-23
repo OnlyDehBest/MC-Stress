@@ -70,6 +70,7 @@ struct Run {
     task: JoinHandle<()>,
     endpoint: (String, u16),
     version: String,
+    reports_tick_times: bool,
 }
 
 struct Ramp {
@@ -255,6 +256,7 @@ impl BotSwarm {
             task,
             endpoint: (host, request.port),
             version: format!("{} ({})", spec.name, spec.protocol),
+            reports_tick_times: spec.play_in.debug_sample >= 0,
         });
         self.running.store(true, Ordering::SeqCst);
         Ok(())
@@ -368,12 +370,14 @@ impl BotSwarm {
             }
             point.at_bots
         };
-        let version = self
+        let (version, reports_tick_times) = self
             .run
             .lock()
             .await
             .as_ref()
-            .map(|run| run.version.clone());
+            .map(|run| (run.version.clone(), run.reports_tick_times))
+            .unzip();
+        let mspt = stats.mspt.current().filter(|_| running && connected > 0);
         let server = status.map(|status| {
             serde_json::json!({ "latency": status.latency_ms, "online": status.online, "max": status.max })
         });
@@ -389,6 +393,9 @@ impl BotSwarm {
                     "chunks": stats.chunks.load(Ordering::Relaxed),
                     "corrections": stats.corrections.load(Ordering::Relaxed),
                     "tps": tps,
+                    "mspt": mspt.map(|mspt| mspt.average),
+                    "msptMax": mspt.map(|mspt| mspt.max),
+                    "msptAvailable": reports_tick_times,
                     "breakingPoint": breaking_point,
                     "running": running,
                     "version": version,

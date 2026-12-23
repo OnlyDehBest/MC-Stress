@@ -83,7 +83,7 @@
         <div class="kpi"><div class="sl">Breaking point</div><div id="k-bp" class="sv">—</div></div>
         <div class="kpi"><div class="sl">Kicks / errors</div><div id="k-err" class="sv">0<small> / 0</small></div></div>
         <div class="kpi"><div class="sl">Chunks received</div><div id="k-chunks" class="sv">0</div></div>
-        <div class="kpi"><div class="sl">Position corrections</div><div id="k-corr" class="sv">0</div></div>
+        <div class="kpi"><div class="sl">Server MSPT</div><div id="k-mspt" class="sv">—</div></div>
         <div class="kpi"><div class="sl">Online on server</div><div id="k-online" class="sv">—</div></div>
         <div class="kpi"><div class="sl">Version</div><div id="k-version" class="sv">—</div></div>
       </div>
@@ -105,7 +105,7 @@
       </div>
     </div>
 
-    <p class="foot">The server must run with <code>online-mode=false</code> and, for fast ramps, <code>connection-throttle: -1</code> in <code>bukkit.yml</code>. TPS is measured from the server's own time updates. Position corrections are teleports sent after spawn: a fast-growing number means the server is rejecting movement.</p>
+    <p class="foot">The server must run with <code>online-mode=false</code> and, for fast ramps, <code>connection-throttle: -1</code> in <code>bukkit.yml</code>. TPS is measured from the server's own time updates. MSPT comes from the tick-time samples that 1.20.5+ servers send to operators only: run <code>op Bot_1</code>. In offline mode anyone can join with that name, so <code>deop</code> it after the test.</p>
   </div>
   <script src="/app.js"></script>
 </body>
