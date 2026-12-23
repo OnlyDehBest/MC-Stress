@@ -8,6 +8,8 @@ use crate::swarm::BotSwarm;
 const WINDOW: Duration = Duration::from_secs(8);
 const REPORT_PERIOD: Duration = Duration::from_millis(1100);
 const OWNER_TIMEOUT: Duration = Duration::from_secs(5);
+const MIN_SPAN: Duration = Duration::from_secs(5);
+const TICKS_BETWEEN_UPDATES: i64 = 20;
 const MSPT_SAMPLES: usize = 100;
 const NANOS_PER_MILLI: f64 = 1_000_000.0;
 
@@ -103,6 +105,14 @@ impl TpsMeter {
         if samples.ages.back().is_some_and(|(_, last)| age < *last) {
             samples.ages.clear();
         }
+        let only_join_update = samples.ages.len() == 1
+            && samples
+                .ages
+                .back()
+                .is_some_and(|(_, last)| age - last < TICKS_BETWEEN_UPDATES);
+        if only_join_update {
+            samples.ages.clear();
+        }
         samples.ages.push_back((now, age));
         while samples.ages.len() > 2
             && samples
@@ -127,7 +137,7 @@ impl TpsMeter {
         let (last_at, last_age) = *samples.ages.back()?;
         let silence = now.duration_since(last_at).saturating_sub(REPORT_PERIOD);
         let elapsed = (last_at.duration_since(first_at) + silence).as_secs_f64();
-        (elapsed > 0.0).then(|| (last_age - first_age) as f64 / elapsed)
+        (elapsed >= MIN_SPAN.as_secs_f64()).then(|| (last_age - first_age) as f64 / elapsed)
     }
 }
 
@@ -275,8 +285,45 @@ mod tests {
         let start = Instant::now();
         meter.report_at(1, 0, start);
         meter.report_at(2, 9999, start);
-        meter.report_at(1, 20, start + Duration::from_secs(1));
-        meter.report_at(1, 40, start + Duration::from_secs(2));
-        assert_eq!(meter.current_at(start + Duration::from_secs(2)), Some(20.0));
+        for second in 1..=6u32 {
+            meter.report_at(
+                1,
+                i64::from(second) * 20,
+                start + Duration::from_secs(u64::from(second)),
+            );
+        }
+        assert_eq!(meter.current_at(start + Duration::from_secs(6)), Some(20.0));
+    }
+
+    #[test]
+    fn the_time_updates_sent_on_join_do_not_distort_the_rate() {
+        let meter = TpsMeter::default();
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        meter.report_at(1, 96, at(0));
+        meter.report_at(1, 96, at(0));
+        meter.report_at(1, 99, at(320));
+        for update in 1..=6u32 {
+            meter.report_at(
+                1,
+                99 + i64::from(update) * 20,
+                at(320 + u64::from(update) * 1000),
+            );
+        }
+        assert_eq!(meter.current_at(at(6320)), Some(20.0));
+    }
+
+    #[test]
+    fn a_short_window_reports_nothing() {
+        let meter = TpsMeter::default();
+        let start = Instant::now();
+        for second in 0..4u32 {
+            meter.report_at(
+                1,
+                i64::from(second) * 20,
+                start + Duration::from_secs(u64::from(second)),
+            );
+        }
+        assert_eq!(meter.current_at(start + Duration::from_secs(3)), None);
     }
 }

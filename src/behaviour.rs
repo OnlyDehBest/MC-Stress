@@ -10,6 +10,8 @@ use crate::world::World;
 
 const PATH_BUDGET: usize = 1200;
 const STUCK_TICKS: u32 = 40;
+const LOOK_AHEAD: f64 = 0.8;
+const SAFE_DROP: i32 = 3;
 
 #[derive(Default, Clone, Copy)]
 pub struct Intent {
@@ -64,7 +66,7 @@ impl Behaviour {
         }
         if self.disperse_ticks > 0 {
             self.disperse_ticks -= 1;
-            return self.along_heading(WALK_PER_TICK, false);
+            return self.walk_blind(world, body, WALK_PER_TICK);
         }
         match self.travel {
             Travel::Hold => Intent::default(),
@@ -75,7 +77,7 @@ impl Behaviour {
                 } else {
                     -1.0
                 };
-                self.along_heading(WALK_PER_TICK * direction, false)
+                self.walk_blind(world, body, WALK_PER_TICK * direction)
             }
             Travel::Wander => self.follow(world, body, WALK_PER_TICK * 0.6, false),
             Travel::Roam => self.follow(world, body, WALK_PER_TICK, false),
@@ -92,6 +94,18 @@ impl Behaviour {
         } else {
             self.stuck_ticks += 8;
         }
+    }
+
+    fn walk_blind(&mut self, world: &World, body: &Body, speed: f64) -> Intent {
+        let intent = self.along_heading(speed, false);
+        let reach = LOOK_AHEAD / speed.abs();
+        let x = (body.x + intent.step_x * reach).floor() as i32;
+        let z = (body.z + intent.step_z * reach).floor() as i32;
+        if safe_to_enter(world, (x, (body.y + 0.01).floor() as i32, z)) {
+            return intent;
+        }
+        self.heading = rand::thread_rng().gen_range(0.0..TAU);
+        Intent::default()
     }
 
     fn along_heading(&self, speed: f64, sprint: bool) -> Intent {
@@ -190,6 +204,21 @@ impl Behaviour {
     }
 }
 
+fn safe_to_enter(world: &World, (x, y, z): Pos) -> bool {
+    for level in (y - SAFE_DROP - 1..=y).rev() {
+        if world.is_liquid(x, level, z) {
+            return true;
+        }
+        if world.is_hazard(x, level, z) {
+            return false;
+        }
+        if world.height(x, level, z) > 0.0 {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +248,41 @@ mod tests {
         let body = run(BotModel::Voyager, 200);
         assert!(body.x.hypot(body.z) > 20.0);
         assert_eq!(body.y, 64.0);
+    }
+
+    fn disperse_from_a_platform(platform_y: i32) -> f64 {
+        let mut world = World::flat(50, 4);
+        for x in -3..=3 {
+            for z in -3..=3 {
+                world.set_block(x, platform_y, z, 1);
+            }
+        }
+        let mut behaviour = Behaviour::new(&BotModel::Sentry.profile(), 30.0);
+        let mut body = Body {
+            x: 0.5,
+            y: f64::from(platform_y + 1),
+            z: 0.5,
+            on_ground: true,
+            ..Body::default()
+        };
+        for _ in 0..400 {
+            let intent = behaviour.intent(&world, &body);
+            let outcome = body.tick(&world, intent.step_x, intent.step_z);
+            behaviour.feedback(outcome);
+        }
+        body.y
+    }
+
+    #[test]
+    fn dispersing_bots_do_not_walk_off_cliffs() {
+        for _ in 0..25 {
+            assert_eq!(disperse_from_a_platform(63), 64.0);
+        }
+    }
+
+    #[test]
+    fn dispersing_bots_still_take_small_drops() {
+        assert_eq!(disperse_from_a_platform(52), 51.0);
     }
 
     #[test]

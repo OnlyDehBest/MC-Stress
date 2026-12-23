@@ -75,8 +75,15 @@ impl Body {
         let speed = if swimming { WATER_SPEED } else { 1.0 };
         self.fall(world, swimming);
         let stuck = obstacle(world, self.x, self.y, self.z).is_some();
-        let first = self.slide(world, step_x * speed, 0.0, stuck, swimming);
-        let second = self.slide(world, 0.0, step_z * speed, stuck, swimming);
+        let (step_x, step_z) = (step_x * speed, step_z * speed);
+        let along_x = (step_x, 0.0);
+        let along_z = (0.0, step_z);
+        let order = if step_x.abs() < step_z.abs() {
+            [along_z, along_x]
+        } else {
+            [along_x, along_z]
+        };
+        let [first, second] = order.map(|(x, z)| self.slide(world, x, z, stuck, swimming));
         if first == Outcome::Blocked || second == Outcome::Blocked {
             Outcome::Blocked
         } else {
@@ -265,6 +272,16 @@ mod tests {
         }
         assert_eq!(player.y, 67.0);
         assert!(player.x > 4.0);
+    }
+
+    #[test]
+    fn corners_resolve_the_larger_axis_first_like_the_server() {
+        let mut world = World::flat(63, 1);
+        world.set_block(0, 64, 1, 1);
+        let mut player = body(1.262, 64.0, 0.616);
+        player.velocity_y = 0.333;
+        player.tick(&world, 0.054, 0.209);
+        assert_eq!((player.x, player.z), (1.262 + 0.054, 0.616));
     }
 
     #[test]

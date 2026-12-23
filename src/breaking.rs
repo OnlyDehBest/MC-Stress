@@ -1,4 +1,4 @@
-const SUSTAINED: u32 = 3;
+const SUSTAINED: u32 = 12;
 const MIN_TPS: f64 = 18.0;
 const LATENCY_MARGIN: u64 = 60;
 
@@ -70,10 +70,22 @@ mod tests {
         let mut point = BreakingPoint::default();
         assert!(point.observe(50, 50, 0, Some(12.0), Some(5)).is_none());
         assert!(point.observe(60, 60, 0, Some(20.0), Some(5)).is_none());
-        assert!(point.observe(70, 70, 0, Some(17.0), Some(5)).is_none());
-        assert!(point.observe(80, 80, 0, Some(16.0), Some(5)).is_none());
+        for step in 0..SUSTAINED - 1 {
+            let bots = 70 + step as usize;
+            assert!(point.observe(bots, bots, 0, Some(15.0), Some(5)).is_none());
+        }
         assert!(point.observe(90, 90, 0, Some(15.0), Some(5)).is_some());
         assert_eq!(point.at_bots, Some(70));
+    }
+
+    #[test]
+    fn one_stall_that_leaves_the_tps_window_is_not_a_breaking_point() {
+        let mut point = BreakingPoint::default();
+        for _ in 0..10 {
+            assert!(point.observe(5, 5, 0, Some(12.5), Some(5)).is_none());
+        }
+        assert!(point.observe(10, 10, 0, Some(20.0), Some(5)).is_none());
+        assert_eq!(point.at_bots, None);
     }
 
     #[test]
