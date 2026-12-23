@@ -1,31 +1,36 @@
 mod access;
+mod behaviour;
 mod bot;
+mod breaking;
 mod browser;
-#[allow(dead_code)]
 mod entities;
-mod pathfind;
+mod limits;
 mod model;
+mod pathfind;
+mod physics;
 mod protocol;
 mod slp;
+mod stats;
 mod swarm;
+mod text;
 mod versions;
 mod world;
-mod world_blocks;
 
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
-use axum::middleware;
 use axum::http::{header, StatusCode};
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::time::MissedTickBehavior;
 
 use swarm::{BotSwarm, StartRequest};
 
@@ -36,6 +41,7 @@ struct AppState {
 
 #[tokio::main]
 async fn main() {
+    limits::raise_open_files();
     let swarm = BotSwarm::new();
     spawn_metrics_loop(swarm.clone());
 
@@ -51,7 +57,10 @@ async fn main() {
         .with_state(state)
         .layer(middleware::from_fn_with_state(key.clone(), access::guard));
 
-    let port: u16 = std::env::var("PORT").ok().and_then(|value| value.parse().ok()).unwrap_or(3000);
+    let port: u16 = std::env::var("PORT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(3000);
     let address = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = TcpListener::bind(address).await.expect("bind");
     browser::announce(port, key.value());
@@ -61,23 +70,14 @@ async fn main() {
 fn spawn_metrics_loop(swarm: Arc<BotSwarm>) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
-            let mut latency = None;
-            let mut online = None;
-            let mut max = None;
-            if let Some((host, port, protocol)) = swarm.endpoint().await {
-                if swarm.running.load(Ordering::SeqCst) {
-                    if let Ok(status) = slp::ping(&host, port, protocol).await {
-                        latency = Some(status.latency_ms);
-                        online = status.online;
-                        max = status.max;
-                    }
-                }
-            }
-            swarm.observe(latency).await;
-            let payload = swarm.stats_json(latency, online, max).await;
-            swarm.broadcast(payload);
+            let status = match swarm.endpoint().await {
+                Some((host, port)) => slp::ping(&host, port).await.ok(),
+                None => None,
+            };
+            swarm.publish(status).await;
         }
     });
 }
@@ -87,11 +87,19 @@ async fn index() -> Response {
 }
 
 async fn style() -> Response {
-    ([(header::CONTENT_TYPE, "text/css")], include_str!("../public/style.css")).into_response()
+    (
+        [(header::CONTENT_TYPE, "text/css")],
+        include_str!("../public/style.css"),
+    )
+        .into_response()
 }
 
 async fn app_js() -> Response {
-    ([(header::CONTENT_TYPE, "application/javascript")], include_str!("../public/app.js")).into_response()
+    (
+        [(header::CONTENT_TYPE, "application/javascript")],
+        include_str!("../public/app.js"),
+    )
+        .into_response()
 }
 
 fn serve_html(body: &'static str) -> Response {
@@ -123,7 +131,12 @@ async fn forward_updates(socket: WebSocket, swarm: Arc<BotSwarm>) {
     let mut updates = swarm.subscribe();
 
     let send_task = tokio::spawn(async move {
-        while let Ok(message) = updates.recv().await {
+        loop {
+            let message = match updates.recv().await {
+                Ok(message) => message,
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            };
             if sender.send(Message::Text(message)).await.is_err() {
                 break;
             }

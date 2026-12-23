@@ -8,12 +8,16 @@ let breakingPoint = null;
 
 function stamp() { return new Date().toLocaleTimeString().slice(0, 8); }
 
-function appendLog(line) {
+const MAX_LOG_ROWS = 300;
+
+function appendLog(line, kind) {
   const log = $('log');
   if (log.dataset.v !== '1') { log.textContent = ''; log.dataset.v = '1'; }
   const row = document.createElement('div');
-  row.innerHTML = line;
+  if (kind) row.className = kind;
+  row.textContent = line;
   log.appendChild(row);
+  while (log.childElementCount > MAX_LOG_ROWS) log.firstElementChild.remove();
   log.scrollTop = log.scrollHeight;
 }
 
@@ -30,11 +34,19 @@ function renderStats(s) {
   $('k-lat').innerHTML = server && server.latency != null ? `${server.latency}<small> ms</small>` : '—<small> ms</small>';
   $('k-online').textContent = server && server.online != null ? server.online : '—';
   const chunks = $('k-chunks');
-  if (chunks) {
-    chunks.textContent = s.chunks ?? 0;
-    chunks.className = 'sv ' + ((s.chunks ?? 0) > 0 ? 'ok' : 'crit');
-  }
-  $('k-err').textContent = s.errors ?? 0;
+  chunks.textContent = s.chunks ?? 0;
+  chunks.className = 'sv ' + ((s.chunks ?? 0) > 0 ? 'ok' : '');
+  const lost = (s.errors ?? 0) + (s.kicks ?? 0);
+  const err = $('k-err');
+  err.innerHTML = `${s.kicks ?? 0}<small> / ${s.errors ?? 0}</small>`;
+  err.className = 'sv ' + (lost > 0 ? 'crit' : '');
+  const tps = $('k-tps');
+  tps.textContent = s.tps == null ? '—' : s.tps.toFixed(1);
+  tps.className = 'sv ' + (s.tps == null ? '' : s.tps >= 19 ? 'ok' : s.tps >= 15 ? 'med' : 'crit');
+  const corrections = $('k-corr');
+  corrections.textContent = s.corrections ?? 0;
+  corrections.className = 'sv ' + ((s.corrections ?? 0) > 0 ? 'med' : '');
+  $('k-version').textContent = s.version ? s.version.split(' (')[0] : '—';
   if (s.version) $('engine').textContent = 'raw · ' + s.version;
 
   const live = !!s.running;
@@ -61,7 +73,8 @@ function make(tag, attrs) {
 function drawChart() {
   const svg = $('chart');
   while (svg.firstChild) svg.removeChild(svg.firstChild);
-  const W = 800, H = 240, pL = 40, pR = 40, pT = 16, pB = 22;
+  const W = svg.clientWidth || 800, H = 240, pL = 40, pR = 40, pT = 16, pB = 22;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const plotW = W - pL - pR, plotH = H - pT - pB;
   const n = history.bots.length;
   const latencyValues = history.lat.filter((v) => v != null);
@@ -85,7 +98,8 @@ function drawChart() {
   if (n >= 1) {
     let botsPath = `${x(0)},${yBots(history.bots[0])}`;
     for (let i = 1; i < n; i++) botsPath += ` ${x(i)},${yBots(history.bots[i])}`;
-    svg.appendChild(make('polygon', { points: `${pL},${pT + plotH} ${botsPath} ${x(n - 1)},${pT + plotH}`, fill: css('--accl'), stroke: css('--acc'), 'stroke-width': 1.5 }));
+    svg.appendChild(make('polygon', { points: `${x(0)},${pT + plotH} ${botsPath} ${x(n - 1)},${pT + plotH}`, fill: css('--accl') }));
+    svg.appendChild(make('polyline', { points: botsPath, fill: 'none', stroke: css('--acc'), 'stroke-width': 1.5 }));
     let latencyPath = '', open = false;
     for (let i = 0; i < n; i++) {
       if (history.lat[i] == null) { open = false; continue; }
@@ -107,9 +121,11 @@ function drawChart() {
   }
 }
 drawChart();
+window.addEventListener('resize', drawChart);
 
 function connect() {
-  const ws = new WebSocket(`ws://${location.host}/ws`);
+  const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${scheme}://${location.host}/ws`);
   ws.onmessage = (event) => {
     const message = JSON.parse(event.data);
     if (message.type === 'log') appendLog(message.line);
@@ -154,9 +170,15 @@ $('protocolMode').onchange = () => {
 
 $('start').onclick = async () => {
   history.bots.length = 0; history.lat.length = 0; breakingPoint = null;
-  const response = await fetch('/api/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(readConfig()) });
-  const data = await response.json();
-  if (!data.ok) appendLog(`<span class="t">${stamp()}</span>  <span style="color:var(--crit)">ERROR:</span> ${data.error}`);
+  $('start').disabled = true;
+  try {
+    const response = await fetch('/api/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(readConfig()) });
+    const data = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` }));
+    if (!data.ok) throw new Error(data.error);
+  } catch (error) {
+    appendLog(`${stamp()}  ERROR: ${error.message}`, 'err');
+    $('start').disabled = false;
+  }
 };
 
-$('stop').onclick = () => fetch('/api/stop', { method: 'POST' });
+$('stop').onclick = () => fetch('/api/stop', { method: 'POST' }).catch((error) => appendLog(`${stamp()}  ERROR: ${error.message}`, 'err'));

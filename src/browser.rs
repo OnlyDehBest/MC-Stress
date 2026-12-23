@@ -7,7 +7,10 @@ pub fn announce(port: u16, key: &str) {
     println!("\n  MC-Stress is running. Private links (keep them secret):\n");
     println!("  This machine:   {}", link(&local));
     if let Some(ip) = outbound_ip() {
-        println!("  Phone / PC:     {}", link(&format!("http://{ip}:{port}/?key={key}")));
+        println!(
+            "  Phone / PC:     {}",
+            link(&format!("http://{ip}:{port}/?key={key}"))
+        );
     }
     println!();
 

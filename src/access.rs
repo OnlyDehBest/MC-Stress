@@ -52,7 +52,10 @@ pub async fn guard(State(key): State<AccessKey>, request: Request, next: Next) -
     if let Some(candidate) = query_key(request.uri().query()) {
         if key.matches(candidate) {
             let mut response = Redirect::to(request.uri().path()).into_response();
-            let cookie = format!("{COOKIE}={}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict", key.value());
+            let cookie = format!(
+                "{COOKIE}={}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict",
+                key.value()
+            );
             if let Ok(value) = HeaderValue::from_str(&cookie) {
                 response.headers_mut().insert(header::SET_COOKIE, value);
             }
@@ -79,7 +82,9 @@ fn query_key(query: Option<&str>) -> Option<&str> {
 
 fn cookie_key(headers: &HeaderMap) -> Option<&str> {
     for header_value in headers.get_all(header::COOKIE) {
-        let Ok(text) = header_value.to_str() else { continue };
+        let Ok(text) = header_value.to_str() else {
+            continue;
+        };
         for part in text.split(';') {
             if let Some(value) = part.trim().strip_prefix("mcs_key=") {
                 return Some(value);

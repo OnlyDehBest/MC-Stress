@@ -35,7 +35,7 @@
           <div class="fld"><label>Port</label><input id="port" type="number" value="25565" style="width:78px"></div>
           <div class="fld"><label>Nickname</label><input id="nickname" value="Bot" style="width:92px"></div>
           <div class="fld"><label>Protocol mode</label>
-            <select id="protocolMode" style="width:116px;font-family:var(--fs)">
+            <select id="protocolMode" style="width:136px;font-family:var(--fs)">
               <option value="auto" selected>auto (detect)</option>
               <option value="manual">manual</option>
             </select>
@@ -78,21 +78,24 @@
       <div class="kpis">
         <div class="kpi"><div class="sl">Bots online</div><div id="k-bots" class="sv">0<small> / 0</small></div></div>
         <div class="kpi"><div class="sl">Moving</div><div id="k-moving" class="sv">0</div></div>
-        <div class="kpi"><div class="sl">Chunks loaded</div><div id="k-chunks" class="sv">0</div></div>
+        <div class="kpi"><div class="sl">Server TPS</div><div id="k-tps" class="sv">—</div></div>
+        <div class="kpi"><div class="sl">Ping</div><div id="k-lat" class="sv">—<small> ms</small></div></div>
         <div class="kpi"><div class="sl">Breaking point</div><div id="k-bp" class="sv">—</div></div>
-        <div class="kpi"><div class="sl">Server latency</div><div id="k-lat" class="sv">—<small> ms</small></div></div>
+        <div class="kpi"><div class="sl">Kicks / errors</div><div id="k-err" class="sv">0<small> / 0</small></div></div>
+        <div class="kpi"><div class="sl">Chunks received</div><div id="k-chunks" class="sv">0</div></div>
+        <div class="kpi"><div class="sl">Position corrections</div><div id="k-corr" class="sv">0</div></div>
         <div class="kpi"><div class="sl">Online on server</div><div id="k-online" class="sv">—</div></div>
-        <div class="kpi"><div class="sl">Errors / kicks</div><div id="k-err" class="sv">0</div></div>
+        <div class="kpi"><div class="sl">Version</div><div id="k-version" class="sv">—</div></div>
       </div>
 
       <div class="panel">
         <div class="ph">
           <h2><svg class="ico" viewBox="0 0 24 24"><path d="M3 17l5-6 4 4 5-7 4 5"/></svg>Load over time</h2>
-          <span class="legend"><span><i style="background:var(--acc)"></i>bots</span><span><i style="background:var(--high)"></i>latency ms</span></span>
+          <span class="legend"><span><i style="background:var(--acc)"></i>bots</span><span><i style="background:var(--high)"></i>ping ms</span></span>
           <span class="rt" id="clock">—</span>
         </div>
         <div class="chartpad">
-          <div class="chartbox"><svg id="chart" viewBox="0 0 800 240" preserveAspectRatio="none" role="img" aria-label="Load over time"></svg></div>
+          <div class="chartbox"><svg id="chart" role="img" aria-label="Load over time"></svg></div>
         </div>
       </div>
 
@@ -102,7 +105,7 @@
       </div>
     </div>
 
-    <p class="foot">Server must be in <code>online-mode=false</code>. Bots move on a constant <code>y</code>: disable movement anti-cheat during the test. The breaking point is a proxy (latency / kicks); for real TPS run <code>/spark tps</code> alongside.</p>
+    <p class="foot">The server must run with <code>online-mode=false</code> and, for fast ramps, <code>connection-throttle: -1</code> in <code>bukkit.yml</code>. TPS is measured from the server's own time updates. Position corrections are teleports sent after spawn: a fast-growing number means the server is rejecting movement.</p>
   </div>
   <script src="/app.js"></script>
 </body>

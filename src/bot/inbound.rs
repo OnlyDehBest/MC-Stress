@@ -1,0 +1,347 @@
+use std::io;
+use std::sync::atomic::Ordering;
+
+use crate::protocol::{
+    read_text_component, with_body, write_string, write_varint, Frame, PayloadReader,
+};
+use crate::stats::CountGuard;
+use crate::world::parse_column;
+
+use super::{Ending, Phase, Session, Teleport};
+
+const LOGIN_DISCONNECT: i32 = 0x00;
+const LOGIN_ENCRYPTION: i32 = 0x01;
+const LOGIN_SUCCESS: i32 = 0x02;
+const LOGIN_COMPRESSION: i32 = 0x03;
+const LOGIN_PLUGIN_REQUEST: i32 = 0x04;
+const LOGIN_COOKIE_REQUEST: i32 = 0x05;
+const LOGIN_PLUGIN_RESPONSE: i32 = 0x02;
+const LOGIN_ACKNOWLEDGED: i32 = 0x03;
+const LOGIN_COOKIE_RESPONSE: i32 = 0x04;
+const CHUNKS_PER_TICK: f32 = 25.0;
+
+impl Session {
+    pub(super) fn receive_login(&mut self, frame: Frame) -> Result<(), Ending> {
+        let id = frame.packet_id()?;
+        with_body(&frame, |body| {
+            let mut reader = PayloadReader::new(body);
+            match id {
+                LOGIN_COMPRESSION => self.connection.set_threshold(reader.read_varint()?),
+                LOGIN_PLUGIN_REQUEST => {
+                    let mut response = Vec::new();
+                    write_varint(&mut response, reader.read_varint()?);
+                    response.push(0);
+                    self.connection.send(LOGIN_PLUGIN_RESPONSE, &response);
+                }
+                LOGIN_COOKIE_REQUEST => self.answer_cookie(LOGIN_COOKIE_RESPONSE, &mut reader)?,
+                _ => {}
+            }
+            Ok(())
+        })?;
+        match id {
+            LOGIN_SUCCESS => {
+                self.connection.send(LOGIN_ACKNOWLEDGED, &[]);
+                self.phase = Phase::Configuration;
+                self.send_brand();
+                self.send_client_information(self.config.spec.cfg_out.client_information);
+                Ok(())
+            }
+            LOGIN_ENCRYPTION => Err(Ending::Failed(
+                "server is in online-mode: offline-mode is required".into(),
+            )),
+            LOGIN_DISCONNECT => with_body(&frame, |body| {
+                PayloadReader::new(body).read_string().map(str::to_owned)
+            })
+            .map_err(Ending::from)
+            .and_then(|reason| Err(Ending::Kicked(reason))),
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn receive_configuration(&mut self, frame: Frame) -> Result<(), Ending> {
+        let spec = self.config.spec;
+        let (ids, out) = (&spec.cfg_in, &spec.cfg_out);
+        let id = frame.packet_id()?;
+        if id == ids.disconnect {
+            return Err(Ending::Kicked(self.kick_reason(&frame)?));
+        }
+        with_body(&frame, |body| {
+            let mut reader = PayloadReader::new(body);
+            if id == ids.keep_alive {
+                self.connection.send(out.keep_alive, body);
+            } else if id == ids.ping {
+                self.connection.send(out.pong, body);
+            } else if id == ids.known_packs {
+                self.connection.send(out.known_packs, body);
+            } else if id == ids.resource_pack {
+                self.accept_resource_pack(out.resource_pack, &mut reader)?;
+            } else if id == ids.cookie_request {
+                self.answer_cookie(out.cookie_response, &mut reader)?;
+            } else if id == ids.code_of_conduct {
+                self.connection.send(out.accept_code_of_conduct, &[]);
+            } else if id == ids.finish {
+                self.connection.send(out.finish, &[]);
+                self.phase = Phase::Play;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    pub(super) fn receive_play(&mut self, frame: Frame) -> Result<(), Ending> {
+        let spec = self.config.spec;
+        let (ids, out) = (&spec.play_in, &spec.play_out);
+        let id = frame.packet_id()?;
+
+        if id == ids.chunk {
+            let column = self.swarm.chunk_cache.get_or_parse(frame.raw(), || {
+                with_body(&frame, |body| parse_column(spec.protocol, body))
+            })?;
+            self.world.insert(column);
+            self.swarm.stats.chunks.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
+        if id == ids.disconnect {
+            return Err(Ending::Kicked(self.kick_reason(&frame)?));
+        }
+
+        let entity_packet = [
+            ids.spawn_entity,
+            ids.entity_move,
+            ids.entity_move_look,
+            ids.entity_teleport,
+            ids.entity_sync,
+            ids.entity_destroy,
+        ]
+        .contains(&id);
+        if entity_packet && !self.config.attack {
+            return Ok(());
+        }
+        let handled = entity_packet
+            || [
+                ids.keep_alive,
+                ids.ping,
+                ids.login,
+                ids.respawn,
+                ids.position,
+                ids.health,
+                ids.time,
+                ids.resource_pack,
+                ids.cookie_request,
+                ids.start_configuration,
+                ids.chunk_batch_finished,
+                ids.unload_chunk,
+                ids.block_change,
+                ids.section_blocks,
+            ]
+            .contains(&id);
+        if !handled {
+            return Ok(());
+        }
+
+        with_body(&frame, |body| {
+            let mut reader = PayloadReader::new(body);
+            if id == ids.keep_alive {
+                self.connection.send(out.keep_alive, body);
+            } else if id == ids.ping {
+                self.connection.send(out.pong, body);
+            } else if id == ids.login {
+                self.player.entity_id = reader.read_i32()?;
+                self.connected
+                    .get_or_insert_with(|| CountGuard::enter(&self.swarm, |s| &s.connected));
+            } else if id == ids.respawn {
+                self.leave_world();
+            } else if id == ids.position {
+                self.synchronize_position(&mut reader)?;
+            } else if id == ids.health {
+                if reader.read_f32()? <= 0.0 {
+                    self.connection.send(out.client_command, &[0]);
+                }
+            } else if id == ids.time {
+                self.swarm.stats.tps.report(self.id, reader.read_i64()?);
+            } else if id == ids.resource_pack {
+                self.accept_resource_pack(out.resource_pack, &mut reader)?;
+            } else if id == ids.cookie_request {
+                self.answer_cookie(out.cookie_response, &mut reader)?;
+            } else if id == ids.start_configuration {
+                self.connection.send(out.configuration_acknowledged, &[]);
+                self.phase = Phase::Configuration;
+                self.leave_world();
+                self.send_client_information(spec.cfg_out.client_information);
+            } else if id == ids.chunk_batch_finished {
+                self.connection
+                    .send(out.chunk_batch_received, &CHUNKS_PER_TICK.to_be_bytes());
+            } else if id == ids.unload_chunk {
+                let chunk_z = reader.read_i32()?;
+                let chunk_x = reader.read_i32()?;
+                self.world.unload(chunk_x, chunk_z);
+            } else if id == ids.block_change {
+                let (x, y, z) = decode_position(reader.read_i64()?);
+                self.world.set_block(x, y, z, reader.read_varint()? as u16);
+            } else if id == ids.section_blocks {
+                self.apply_section_blocks(&mut reader)?;
+            } else if id == ids.spawn_entity {
+                self.entities.spawn(body, |kind| spec.is_attackable(kind))?;
+            } else if id == ids.entity_move || id == ids.entity_move_look {
+                self.entities.relative_move(body, spec.protocol >= 777)?;
+            } else if id == ids.entity_sync && spec.protocol >= 777 {
+                self.entities.path_move(body)?;
+            } else if id == ids.entity_teleport || id == ids.entity_sync {
+                self.entities.absolute_move(body)?;
+            } else if id == ids.entity_destroy {
+                self.entities.destroy(body)?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn leave_world(&mut self) {
+        self.world.clear();
+        self.entities.clear();
+        self.behaviour.reset_path();
+        self.dig = None;
+        self.player.spawned = false;
+        self.player.loaded_sent = false;
+        self.player.sprinting = false;
+        self.player.input = 0;
+        self.player.pending_teleports.clear();
+    }
+
+    fn apply_section_blocks(&mut self, reader: &mut PayloadReader) -> io::Result<()> {
+        let packed = reader.read_i64()?;
+        let section_x = (packed >> 42) as i32;
+        let section_z = ((packed << 22) >> 42) as i32;
+        let section_y = ((packed << 44) >> 44) as i32;
+        for _ in 0..reader.read_varint()? {
+            let record = reader.read_varlong()? as u64;
+            self.world.set_block(
+                section_x * 16 + ((record >> 8) & 0xF) as i32,
+                section_y * 16 + (record & 0xF) as i32,
+                section_z * 16 + ((record >> 4) & 0xF) as i32,
+                (record >> 12) as u16,
+            );
+        }
+        Ok(())
+    }
+
+    fn synchronize_position(&mut self, reader: &mut PayloadReader) -> io::Result<()> {
+        let modern = self.config.spec.protocol >= 768;
+        let early_id = if modern {
+            Some(reader.read_varint()?)
+        } else {
+            None
+        };
+        let mut position = [reader.read_f64()?, reader.read_f64()?, reader.read_f64()?];
+        if modern {
+            reader.skip(24)?;
+        }
+        let mut yaw = reader.read_f32()?;
+        let mut pitch = reader.read_f32()?;
+        let flags = if modern {
+            reader.read_i32()?
+        } else {
+            i32::from(reader.read_u8()?)
+        };
+        let teleport_id = match early_id {
+            Some(id) => id,
+            None => reader.read_varint()?,
+        };
+
+        let player = &mut self.player;
+        let current = [player.body.x, player.body.y, player.body.z];
+        for (axis, value) in position.iter_mut().enumerate() {
+            if flags & (1 << axis) != 0 {
+                *value += current[axis];
+            }
+        }
+        if flags & 0x08 != 0 {
+            yaw += player.yaw;
+        }
+        if flags & 0x10 != 0 {
+            pitch += player.pitch;
+        }
+
+        if player.spawned {
+            self.swarm.stats.corrections.fetch_add(1, Ordering::Relaxed);
+        } else {
+            player.spawned = true;
+            player.ticks_since_spawn = 0;
+        }
+        [player.body.x, player.body.y, player.body.z] = position;
+        player.body.velocity_y = 0.0;
+        player.body.on_ground = false;
+        player.yaw = yaw;
+        player.pitch = pitch;
+        self.behaviour.reset_path();
+
+        player.pending_teleports.push(Teleport {
+            id: teleport_id,
+            position: (position[0], position[1], position[2]),
+            look: (yaw, pitch),
+        });
+        Ok(())
+    }
+
+    fn kick_reason(&self, frame: &Frame) -> io::Result<String> {
+        let protocol = self.config.spec.protocol;
+        with_body(frame, |body| {
+            let mut reader = PayloadReader::new(body);
+            if protocol >= 765 {
+                read_text_component(&mut reader)
+            } else {
+                reader.read_string().map(str::to_owned)
+            }
+        })
+    }
+
+    fn answer_cookie(&mut self, response_id: i32, reader: &mut PayloadReader) -> io::Result<()> {
+        let mut response = Vec::new();
+        write_string(&mut response, reader.read_string()?);
+        response.push(0);
+        self.connection.send(response_id, &response);
+        Ok(())
+    }
+
+    fn accept_resource_pack(
+        &mut self,
+        response_id: i32,
+        reader: &mut PayloadReader,
+    ) -> io::Result<()> {
+        let results: &[u8] = if self.config.spec.protocol >= 765 {
+            &[3, 4, 0]
+        } else {
+            &[3, 0]
+        };
+        let uuid = if self.config.spec.protocol >= 765 {
+            reader.read_bytes(16)?
+        } else {
+            &[]
+        };
+        for &result in results {
+            let mut response = uuid.to_vec();
+            response.push(result);
+            self.connection.send(response_id, &response);
+        }
+        Ok(())
+    }
+}
+
+fn decode_position(value: i64) -> (i32, i32, i32) {
+    (
+        (value >> 38) as i32,
+        ((value << 52) >> 52) as i32,
+        ((value << 26) >> 38) as i32,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_positions_keep_their_sign() {
+        let packed = ((-5i64 & 0x3FF_FFFF) << 38) | ((-9i64 & 0x3FF_FFFF) << 12) | (-60i64 & 0xFFF);
+        assert_eq!(decode_position(packed), (-5, -60, -9));
+    }
+}

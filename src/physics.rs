@@ -1,0 +1,277 @@
+use crate::world::World;
+
+pub const HALF_WIDTH: f64 = 0.3;
+pub const HEIGHT: f64 = 1.8;
+const GRAVITY: f64 = 0.08;
+const DRAG: f64 = 0.98;
+const JUMP_VELOCITY: f64 = 0.42;
+const STEP_HEIGHT: f64 = 0.6;
+const JUMP_REACH: f64 = 1.25;
+const SWIM_DEPTH: f64 = 0.4;
+const SWIM_ACCELERATION: f64 = 0.04;
+const WATER_DRAG: f64 = 0.8;
+const WATER_GRAVITY: f64 = 0.005;
+const WATER_SPEED: f64 = 0.5;
+const CLIMB_OUT_VELOCITY: f64 = 0.3;
+const EPSILON: f64 = 1.0e-6;
+
+#[derive(Clone, Copy, Default)]
+pub struct Body {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub velocity_y: f64,
+    pub on_ground: bool,
+}
+
+#[derive(PartialEq, Eq, Debug)]
+pub enum Outcome {
+    Moved,
+    Blocked,
+}
+
+fn span(center: f64) -> std::ops::RangeInclusive<i32> {
+    (center - HALF_WIDTH + EPSILON).floor() as i32..=(center + HALF_WIDTH - EPSILON).floor() as i32
+}
+
+fn obstacle(world: &World, x: f64, y: f64, z: f64) -> Option<f64> {
+    let mut highest: Option<f64> = None;
+    for block_x in span(x) {
+        for block_z in span(z) {
+            for block_y in y.floor() as i32 - 1..=(y + HEIGHT - EPSILON).floor() as i32 {
+                let height = world.height(block_x, block_y, block_z);
+                let top = f64::from(block_y) + height;
+                if height > 0.0 && top > y + EPSILON && f64::from(block_y) < y + HEIGHT - EPSILON {
+                    highest = Some(highest.map_or(top, |current| current.max(top)));
+                }
+            }
+        }
+    }
+    highest
+}
+
+fn landing(world: &World, x: f64, from: f64, to: f64, z: f64) -> Option<f64> {
+    let mut highest: Option<f64> = None;
+    for block_x in span(x) {
+        for block_z in span(z) {
+            for block_y in to.floor() as i32 - 1..=from.floor() as i32 {
+                let height = world.height(block_x, block_y, block_z);
+                let top = f64::from(block_y) + height;
+                if height > 0.0 && top <= from + EPSILON && top >= to - EPSILON {
+                    highest = Some(highest.map_or(top, |current| current.max(top)));
+                }
+            }
+        }
+    }
+    highest
+}
+
+impl Body {
+    pub fn tick(&mut self, world: &World, step_x: f64, step_z: f64) -> Outcome {
+        if !world.is_loaded(self.x.floor() as i32, self.z.floor() as i32) {
+            return Outcome::Moved;
+        }
+        let swimming = self.is_swimming(world);
+        let speed = if swimming { WATER_SPEED } else { 1.0 };
+        self.fall(world, swimming);
+        let stuck = obstacle(world, self.x, self.y, self.z).is_some();
+        let first = self.slide(world, step_x * speed, 0.0, stuck, swimming);
+        let second = self.slide(world, 0.0, step_z * speed, stuck, swimming);
+        if first == Outcome::Blocked || second == Outcome::Blocked {
+            Outcome::Blocked
+        } else {
+            Outcome::Moved
+        }
+    }
+
+    pub fn is_swimming(&self, world: &World) -> bool {
+        world.is_liquid(
+            self.x.floor() as i32,
+            (self.y + SWIM_DEPTH).floor() as i32,
+            self.z.floor() as i32,
+        )
+    }
+
+    fn fall(&mut self, world: &World, swimming: bool) {
+        if swimming {
+            self.velocity_y += SWIM_ACCELERATION;
+        }
+        let target = self.y + self.velocity_y;
+        if self.velocity_y <= 0.0 {
+            match landing(world, self.x, self.y, target, self.z) {
+                Some(ground) => {
+                    self.y = ground;
+                    self.velocity_y = 0.0;
+                    self.on_ground = true;
+                }
+                None => {
+                    self.y = target;
+                    self.on_ground = false;
+                }
+            }
+        } else if obstacle(world, self.x, target, self.z).is_some() {
+            self.velocity_y = 0.0;
+        } else {
+            self.y = target;
+            self.on_ground = false;
+        }
+        self.velocity_y = if swimming {
+            self.velocity_y * WATER_DRAG - WATER_GRAVITY
+        } else {
+            (self.velocity_y - GRAVITY) * DRAG
+        };
+    }
+
+    fn slide(
+        &mut self,
+        world: &World,
+        step_x: f64,
+        step_z: f64,
+        stuck: bool,
+        swimming: bool,
+    ) -> Outcome {
+        if step_x == 0.0 && step_z == 0.0 {
+            return Outcome::Moved;
+        }
+        let x = self.x + step_x;
+        let z = self.z + step_z;
+        if !world.is_loaded(x.floor() as i32, z.floor() as i32) {
+            return Outcome::Blocked;
+        }
+        let Some(top) = obstacle(world, x, self.y, z) else {
+            (self.x, self.z) = (x, z);
+            return Outcome::Moved;
+        };
+        if stuck {
+            (self.x, self.z) = (x, z);
+            return Outcome::Moved;
+        }
+        let rise = top - self.y;
+        if self.on_ground && rise <= STEP_HEIGHT && obstacle(world, x, top, z).is_none() {
+            (self.x, self.y, self.z) = (x, top, z);
+            return Outcome::Moved;
+        }
+        if rise <= JUMP_REACH && obstacle(world, x, top, z).is_none() {
+            if swimming {
+                self.velocity_y = CLIMB_OUT_VELOCITY;
+                self.on_ground = false;
+            } else if self.on_ground {
+                self.velocity_y = JUMP_VELOCITY;
+                self.on_ground = false;
+            }
+            return Outcome::Moved;
+        }
+        Outcome::Blocked
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(x: f64, y: f64, z: f64) -> Body {
+        Body {
+            x,
+            y,
+            z,
+            ..Body::default()
+        }
+    }
+
+    #[test]
+    fn falls_and_rests_on_the_floor() {
+        let world = World::flat(63, 1);
+        let mut player = body(0.5, 70.0, 0.5);
+        for _ in 0..60 {
+            player.tick(&world, 0.0, 0.0);
+        }
+        assert_eq!(player.y, 64.0);
+        assert!(player.on_ground);
+    }
+
+    #[test]
+    fn jumps_over_a_one_block_ledge() {
+        let mut world = World::flat(63, 1);
+        for z in -2..3 {
+            for x in 3..8 {
+                world.set_block(x, 64, z, 1);
+            }
+        }
+        let mut player = body(0.5, 64.0, 0.5);
+        player.on_ground = true;
+        let mut previous = player.y;
+        for _ in 0..30 {
+            assert_eq!(player.tick(&world, 0.2, 0.0), Outcome::Moved);
+            assert!(player.y - previous <= JUMP_VELOCITY + EPSILON);
+            previous = player.y;
+        }
+        assert_eq!(player.y, 65.0);
+        assert!(player.x > 4.0);
+    }
+
+    #[test]
+    fn a_two_block_wall_stops_the_bot_outside_it() {
+        let mut world = World::flat(63, 1);
+        for z in -2..3 {
+            world.set_block(3, 64, z, 1);
+            world.set_block(3, 65, z, 1);
+        }
+        let mut player = body(0.5, 64.0, 0.5);
+        player.on_ground = true;
+        let mut blocked = false;
+        for _ in 0..30 {
+            blocked |= player.tick(&world, 0.2, 0.0) == Outcome::Blocked;
+        }
+        assert!(blocked);
+        assert!(player.x + HALF_WIDTH <= 3.0 + EPSILON);
+    }
+
+    #[test]
+    fn a_body_on_a_sea_bed_swims_up_to_the_surface() {
+        let mut world = World::flat(63, 1);
+        world.flood((-3, 64, -3), (3, 69, 3));
+        let mut player = body(0.5, 64.0, 0.5);
+        player.on_ground = true;
+        for _ in 0..80 {
+            player.tick(&world, 0.0, 0.0);
+        }
+        for _ in 0..40 {
+            player.tick(&world, 0.0, 0.0);
+            assert!(player.y > 68.5 && player.y < 70.6, "y {}", player.y);
+        }
+    }
+
+    #[test]
+    fn a_swimmer_climbs_out_onto_the_shore() {
+        let mut world = World::flat(63, 1);
+        world.flood((-3, 64, -3), (3, 66, 3));
+        for z in -3..4 {
+            for x in 4..10 {
+                for y in 64..67 {
+                    world.set_block(x, y, z, 1);
+                }
+            }
+        }
+        let mut player = body(0.5, 64.0, 0.5);
+        player.on_ground = true;
+        for _ in 0..160 {
+            player.tick(&world, 0.2, 0.0);
+            if player.x > 5.0 {
+                break;
+            }
+        }
+        for _ in 0..20 {
+            player.tick(&world, 0.0, 0.0);
+        }
+        assert_eq!(player.y, 67.0);
+        assert!(player.x > 4.0);
+    }
+
+    #[test]
+    fn unloaded_chunk_freezes_physics() {
+        let world = World::flat(63, 0);
+        let mut player = body(100.5, 70.0, 100.5);
+        player.tick(&world, 0.2, 0.0);
+        assert_eq!((player.x, player.y), (100.5, 70.0));
+    }
+}

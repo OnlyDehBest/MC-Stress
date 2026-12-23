@@ -1,10 +1,13 @@
+use std::io;
 use std::time::Duration;
 
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 
-use crate::protocol::{self, PayloadReader};
+use crate::protocol::{with_body, write_string, write_varint, Connection, Frame, PayloadReader};
 use crate::versions;
+
+const PING_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct ServerStatus {
     pub latency_ms: u64,
@@ -14,56 +17,54 @@ pub struct ServerStatus {
     pub version_name: Option<String>,
 }
 
-pub async fn ping(host: &str, port: u16, handshake_protocol: i32) -> std::io::Result<ServerStatus> {
-    let stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect((host, port)))
+pub async fn ping(host: &str, port: u16) -> io::Result<ServerStatus> {
+    tokio::time::timeout(PING_TIMEOUT, query(host, port))
         .await
-        .map_err(|_| failure("slp timeout"))??;
-    stream.set_nodelay(true).ok();
-    let (mut reader, mut writer) = stream.into_split();
-    let compression_threshold = -1;
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "status ping timed out"))?
+}
+
+async fn query(host: &str, port: u16) -> io::Result<ServerStatus> {
+    let mut connection = Connection::new(TcpStream::connect((host, port)).await?);
 
     let mut handshake = Vec::new();
-    protocol::write_varint(&mut handshake, handshake_protocol);
-    protocol::write_string(&mut handshake, host);
-    protocol::write_u16(&mut handshake, port);
-    protocol::write_varint(&mut handshake, 1);
-    protocol::write_packet(&mut writer, compression_threshold, versions::SB_HANDSHAKE, &handshake).await?;
+    write_varint(&mut handshake, versions::PING_PROTOCOL);
+    write_string(&mut handshake, host);
+    handshake.extend_from_slice(&port.to_be_bytes());
+    write_varint(&mut handshake, 1);
+    connection.send(0x00, &handshake);
+    connection.send(0x00, &[]);
+    connection.flush().await?;
 
-    protocol::write_packet(&mut writer, compression_threshold, versions::SB_STATUS_REQUEST, &[]).await?;
-    let (_packet_id, body) = protocol::read_packet(&mut reader, compression_threshold).await?;
-    let mut payload = PayloadReader::new(&body);
-    let length = payload.read_varint()? as usize;
-    let json = String::from_utf8_lossy(payload.read_bytes(length)?).to_string();
-    let parsed = parse_status(&json);
+    let frame = next(&mut connection).await?;
+    let json = with_body(&frame, |body| {
+        PayloadReader::new(body).read_string().map(str::to_owned)
+    })?;
 
     let before = Instant::now();
-    let mut ping_body = Vec::new();
-    protocol::write_i64(&mut ping_body, 1234);
-    protocol::write_packet(&mut writer, compression_threshold, versions::SB_STATUS_PING, &ping_body).await?;
-    let _ = protocol::read_packet(&mut reader, compression_threshold).await?;
+    connection.send(0x01, &1234i64.to_be_bytes());
+    connection.flush().await?;
+    next(&mut connection).await?;
     let latency_ms = before.elapsed().as_millis() as u64;
 
+    let value: serde_json::Value = serde_json::from_str(&json)?;
+    let number = |path: &str| value.pointer(path).and_then(serde_json::Value::as_i64);
     Ok(ServerStatus {
         latency_ms,
-        online: parsed.0,
-        max: parsed.1,
-        protocol: parsed.2,
-        version_name: parsed.3,
+        online: number("/players/online"),
+        max: number("/players/max"),
+        protocol: number("/version/protocol").map(|protocol| protocol as i32),
+        version_name: value
+            .pointer("/version/name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
     })
 }
 
-fn parse_status(json: &str) -> (Option<i64>, Option<i64>, Option<i32>, Option<String>) {
-    let value: serde_json::Value = match serde_json::from_str(json) {
-        Ok(value) => value,
-        Err(_) => return (None, None, None, None),
-    };
-    let online = value.pointer("/players/online").and_then(|x| x.as_i64());
-    let max = value.pointer("/players/max").and_then(|x| x.as_i64());
-    let protocol = value.pointer("/version/protocol").and_then(|x| x.as_i64()).map(|x| x as i32);
-    let version_name = value.pointer("/version/name").and_then(|x| x.as_str()).map(|x| x.to_string());
-    (online, max, protocol, version_name)
-}
-
-fn failure(message: &str) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::Other, message.to_string())
+async fn next(connection: &mut Connection) -> io::Result<Frame> {
+    loop {
+        if let Some(frame) = connection.next_frame()? {
+            return Ok(frame);
+        }
+        connection.fill().await?;
+    }
 }

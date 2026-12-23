@@ -1,406 +1,424 @@
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::io;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use crate::protocol::PayloadReader;
-use crate::world_blocks::{self, Range};
+use crate::protocol::{invalid, skip_nbt, PayloadReader};
+use crate::versions::{ProtocolSpec, SPECS};
 
-// Overworld assumption (vanilla 1.18+). Custom-height dimensions or the Nether
-// would need the value from the login/registry; -64 covers the common SMP case.
-const MIN_Y: i32 = -64;
-const AIR: u32 = 0;
+const HAZARD: u8 = 0x80;
+const LIQUID: u8 = 0x40;
+const CELLS: usize = 4096;
+const PRUNE_AT: usize = 4096;
 
+pub struct BlockTable {
+    states: Vec<u8>,
+}
+
+impl BlockTable {
+    pub fn for_spec(spec: &'static ProtocolSpec) -> &'static BlockTable {
+        static TABLES: OnceLock<Vec<OnceLock<BlockTable>>> = OnceLock::new();
+        let tables = TABLES.get_or_init(|| SPECS.iter().map(|_| OnceLock::new()).collect());
+        let index = SPECS
+            .iter()
+            .position(|known| known.protocol == spec.protocol)
+            .unwrap_or(0);
+        tables[index].get_or_init(|| BlockTable::build(spec.blocks))
+    }
+
+    fn build(ranges: &[(u16, u16, u8)]) -> BlockTable {
+        let size = ranges.last().map_or(0, |range| range.1 as usize + 1);
+        let mut states = vec![0u8; size];
+        for &(low, high, value) in ranges {
+            states[low as usize..=high as usize].fill(value);
+        }
+        BlockTable { states }
+    }
+
+    fn get(&self, state: u16) -> u8 {
+        self.states.get(state as usize).copied().unwrap_or(0)
+    }
+}
+
+#[derive(Clone)]
 enum Section {
-    Uniform(u32),
-    Paletted {
+    Uniform(u16),
+    Packed {
         bits: u8,
-        palette: Option<Vec<u32>>,
-        data: Vec<u64>,
+        palette: Option<Box<[u16]>>,
+        data: Box<[u64]>,
     },
+    Dense(Box<[u16]>),
 }
 
 impl Section {
-    fn block(&self, x: usize, y: usize, z: usize) -> u32 {
+    fn get(&self, index: usize) -> u16 {
         match self {
-            Section::Uniform(value) => *value,
-            Section::Paletted { bits, palette, data } => {
-                let index = (y * 16 + z) * 16 + x;
-                let per_long = 64 / (*bits as usize);
-                if per_long == 0 {
-                    return AIR;
-                }
-                let long_index = index / per_long;
-                let Some(word) = data.get(long_index) else {
-                    return AIR;
-                };
-                let offset = (index % per_long) * (*bits as usize);
-                let mask = (1u64 << bits) - 1;
-                let raw = ((word >> offset) & mask) as u32;
+            Section::Uniform(state) => *state,
+            Section::Dense(states) => states[index],
+            Section::Packed {
+                bits,
+                palette,
+                data,
+            } => {
+                let bits = *bits as usize;
+                let per_long = 64 / bits;
+                let word = data.get(index / per_long).copied().unwrap_or(0);
+                let raw = (word >> ((index % per_long) * bits)) & ((1u64 << bits) - 1);
                 match palette {
-                    Some(table) => *table.get(raw as usize).unwrap_or(&AIR),
-                    None => raw,
+                    Some(table) => table.get(raw as usize).copied().unwrap_or(0),
+                    None => raw as u16,
                 }
             }
         }
     }
+
+    fn set(&mut self, index: usize, state: u16) {
+        if let Section::Dense(states) = self {
+            states[index] = state;
+        } else if self.get(index) != state {
+            let mut states: Box<[u16]> = (0..CELLS).map(|cell| self.get(cell)).collect();
+            states[index] = state;
+            *self = Section::Dense(states);
+        }
+    }
 }
 
-struct Column {
-    sections: Vec<Option<Section>>,
+#[derive(Clone)]
+pub struct Column {
+    x: i32,
+    z: i32,
+    min_y: i32,
+    sections: Vec<Arc<Section>>,
+}
+
+#[derive(Default)]
+pub struct ChunkCache {
+    entries: Mutex<HashMap<(u64, usize), Weak<Column>>>,
+}
+
+impl ChunkCache {
+    pub fn get_or_parse(
+        &self,
+        raw: &[u8],
+        parse: impl FnOnce() -> io::Result<Column>,
+    ) -> io::Result<Arc<Column>> {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        raw.hash(&mut hasher);
+        let key = (hasher.finish(), raw.len());
+        let cached = self.lock().get(&key).and_then(Weak::upgrade);
+        if let Some(column) = cached {
+            return Ok(column);
+        }
+        let column = Arc::new(parse()?);
+        let mut entries = self.lock();
+        if entries.len() >= PRUNE_AT && entries.len().is_power_of_two() {
+            entries.retain(|_, weak| weak.strong_count() > 0);
+        }
+        entries.insert(key, Arc::downgrade(&column));
+        Ok(column)
+    }
+
+    pub fn clear(&self) {
+        self.lock().clear();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(u64, usize), Weak<Column>>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+pub fn parse_column(protocol: i32, body: &[u8]) -> io::Result<Column> {
+    let mut reader = PayloadReader::new(body);
+    let x = reader.read_i32()?;
+    let z = reader.read_i32()?;
+    if protocol >= 770 {
+        for _ in 0..reader.read_varint()? {
+            reader.read_varint()?;
+            let longs = usize::try_from(reader.read_varint()?).map_err(|_| invalid("heightmap"))?;
+            reader.skip(longs.saturating_mul(8))?;
+        }
+    } else {
+        skip_nbt(&mut reader)?;
+    }
+    let length = usize::try_from(reader.read_varint()?).map_err(|_| invalid("chunk size"))?;
+    let mut data = PayloadReader::new(reader.read_bytes(length)?);
+    let mut sections = Vec::with_capacity(24);
+    while data.remaining() >= 6 {
+        data.read_i16()?;
+        if protocol >= 775 {
+            data.read_i16()?;
+        }
+        let blocks = read_container(&mut data, protocol, CELLS, 4, 8)?;
+        read_container(&mut data, protocol, 64, 1, 3)?;
+        sections.push(Arc::new(blocks));
+    }
+    if sections.is_empty() {
+        return Err(invalid("chunk without sections"));
+    }
+    let min_y = if sections.len() == 16 { 0 } else { -64 };
+    Ok(Column {
+        x,
+        z,
+        min_y,
+        sections,
+    })
+}
+
+fn read_container(
+    reader: &mut PayloadReader,
+    protocol: i32,
+    capacity: usize,
+    min_indirect: u8,
+    max_indirect: u8,
+) -> io::Result<Section> {
+    let bits = reader.read_u8()?;
+    if bits == 0 {
+        let state = reader.read_varint()? as u16;
+        if protocol < 770 {
+            reader.read_varint()?;
+        }
+        return Ok(Section::Uniform(state));
+    }
+    if bits > 16 {
+        return Err(invalid("bits per entry"));
+    }
+    let palette = if bits <= max_indirect {
+        let count = usize::try_from(reader.read_varint()?)
+            .ok()
+            .filter(|count| *count <= capacity)
+            .ok_or_else(|| invalid("palette size"))?;
+        let mut table = Vec::with_capacity(count);
+        for _ in 0..count {
+            table.push(reader.read_varint()? as u16);
+        }
+        Some(table.into_boxed_slice())
+    } else {
+        None
+    };
+    let bits = if bits <= max_indirect {
+        bits.max(min_indirect)
+    } else {
+        bits
+    };
+    let longs = if protocol < 770 {
+        usize::try_from(reader.read_varint()?).map_err(|_| invalid("data length"))?
+    } else {
+        capacity.div_ceil(64 / bits as usize)
+    };
+    let raw = reader.read_bytes(longs.saturating_mul(8))?;
+    let data = raw
+        .chunks_exact(8)
+        .map(|chunk| {
+            let mut word = [0u8; 8];
+            word.copy_from_slice(chunk);
+            u64::from_be_bytes(word)
+        })
+        .collect();
+    Ok(Section::Packed {
+        bits,
+        palette,
+        data,
+    })
 }
 
 pub struct World {
-    chunks: HashMap<(i32, i32), Column>,
-    solid: &'static [Range],
+    chunks: HashMap<(i32, i32), Arc<Column>>,
+    table: &'static BlockTable,
 }
 
 impl World {
-    pub fn new(protocol: i32) -> World {
+    pub fn new(table: &'static BlockTable) -> World {
         World {
             chunks: HashMap::new(),
-            solid: world_blocks::solid_ranges(protocol),
+            table,
         }
     }
 
-    #[allow(dead_code)]
-    pub fn loaded_chunks(&self) -> usize {
-        self.chunks.len()
+    pub fn insert(&mut self, column: Arc<Column>) {
+        self.chunks.insert((column.x, column.z), column);
     }
 
-    fn is_solid_state(&self, state: u32) -> bool {
-        if state == AIR {
-            return false;
-        }
-        self.solid
-            .binary_search_by(|(lo, hi)| {
-                if state < *lo {
-                    std::cmp::Ordering::Greater
-                } else if state > *hi {
-                    std::cmp::Ordering::Less
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-            .is_ok()
+    pub fn unload(&mut self, chunk_x: i32, chunk_z: i32) {
+        self.chunks.remove(&(chunk_x, chunk_z));
     }
 
-    fn state_at(&self, x: i32, y: i32, z: i32) -> Option<u32> {
-        let column = self.chunks.get(&(x >> 4, z >> 4))?;
-        let section_index = ((y - MIN_Y) >> 4) as usize;
-        let section = column.sections.get(section_index)?.as_ref()?;
-        let lx = (x & 15) as usize;
-        let ly = (y & 15) as usize;
-        let lz = (z & 15) as usize;
-        Some(section.block(lx, ly, lz))
-    }
-
-    pub fn is_solid(&self, x: i32, y: i32, z: i32) -> bool {
-        self.state_at(x, y, z).map(|s| self.is_solid_state(s)).unwrap_or(false)
+    pub fn clear(&mut self) {
+        self.chunks.clear();
     }
 
     pub fn is_loaded(&self, x: i32, z: i32) -> bool {
         self.chunks.contains_key(&(x >> 4, z >> 4))
     }
 
-    /// Y of the first standable surface at or below `near_y` for column (x, z):
-    /// the air block whose block below is solid. None if the column is unknown
-    /// or has no solid block under `near_y`.
-    pub fn surface_y(&self, x: i32, near_y: i32, z: i32) -> Option<i32> {
-        if !self.is_loaded(x, z) {
-            return None;
-        }
-        let start = near_y.clamp(MIN_Y + 1, MIN_Y + 16 * 24);
-        let mut y = start;
-        while y > MIN_Y {
-            if self.is_solid(x, y - 1, z) && !self.is_solid(x, y, z) {
-                return Some(y);
-            }
-            y -= 1;
-        }
-        None
+    fn block(&self, x: i32, y: i32, z: i32) -> u8 {
+        let Some(column) = self.chunks.get(&(x >> 4, z >> 4)) else {
+            return 0;
+        };
+        let Ok(section) = usize::try_from((y - column.min_y) >> 4) else {
+            return 0;
+        };
+        column.sections.get(section).map_or(0, |section| {
+            let index = ((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize;
+            self.table.get(section.get(index))
+        })
     }
 
-    /// Is the 2-block-tall space at (x, y, z) free to stand in?
-    pub fn passable_column(&self, x: i32, y: i32, z: i32) -> bool {
-        !self.is_solid(x, y, z) && !self.is_solid(x, y + 1, z)
+    pub fn height(&self, x: i32, y: i32, z: i32) -> f64 {
+        f64::from(self.block(x, y, z) & !(HAZARD | LIQUID)) / 16.0
     }
 
-    /// Can a player stand with feet at (x, y, z): solid floor below, two blocks
-    /// of clear space for the body.
-    pub fn standable(&self, x: i32, y: i32, z: i32) -> bool {
-        self.is_solid(x, y - 1, z) && !self.is_solid(x, y, z) && !self.is_solid(x, y + 1, z)
+    pub fn is_hazard(&self, x: i32, y: i32, z: i32) -> bool {
+        self.block(x, y, z) & HAZARD != 0
     }
 
-    pub fn set_block(&mut self, x: i32, y: i32, z: i32, state: u32) {
+    pub fn is_liquid(&self, x: i32, y: i32, z: i32) -> bool {
+        self.block(x, y, z) & LIQUID != 0
+    }
+
+    pub fn set_block(&mut self, x: i32, y: i32, z: i32, state: u16) {
         let Some(column) = self.chunks.get_mut(&(x >> 4, z >> 4)) else {
             return;
         };
-        let section_index = ((y - MIN_Y) >> 4) as usize;
-        if section_index >= column.sections.len() {
+        let Ok(section) = usize::try_from((y - column.min_y) >> 4) else {
+            return;
+        };
+        if section >= column.sections.len() {
             return;
         }
-        let slot = &mut column.sections[section_index];
-        if let Some(Section::Paletted { bits, palette, data }) = slot.as_mut() {
-            if write_block(*bits, palette, data, x, y, z, state) {
-                return;
+        let index = ((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize;
+        if column.sections[section].get(index) == state {
+            return;
+        }
+        let column = Arc::make_mut(column);
+        Arc::make_mut(&mut column.sections[section]).set(index, state);
+    }
+
+    #[cfg(test)]
+    pub fn flat(floor_y: i32, radius: i32) -> World {
+        let table = BlockTable::for_spec(crate::versions::newest());
+        let mut world = World::new(table);
+        for x in -radius..=radius {
+            for z in -radius..=radius {
+                let sections = (0..24).map(|_| Arc::new(Section::Uniform(0))).collect();
+                world.insert(Arc::new(Column {
+                    x,
+                    z,
+                    min_y: -64,
+                    sections,
+                }));
             }
         }
-        // Uniform/empty section, or a palette that can't hold the new state:
-        // copy every existing block into a dense 15-bit container, then write
-        // the single changed block so the rest of the section is preserved.
-        let previous = slot.take();
-        let mut data = vec![0u64; DENSE_LONGS];
-        for index in 0..4096usize {
-            let lx = index & 15;
-            let lz = (index >> 4) & 15;
-            let ly = index >> 8;
-            let current = match &previous {
-                Some(section) => section.block(lx, ly, lz),
-                None => AIR,
-            };
-            put_dense(&mut data, index, current);
+        for x in -radius * 16..(radius + 1) * 16 {
+            for z in -radius * 16..(radius + 1) * 16 {
+                world.set_block(x, floor_y, z, 1);
+            }
         }
-        let palette: Option<Vec<u32>> = None;
-        write_block(15, &palette, &mut data, x, y, z, state);
-        *slot = Some(Section::Paletted { bits: 15, palette, data });
-    }
-
-    pub fn unload(&mut self, x: i32, z: i32) {
-        self.chunks.remove(&(x, z));
+        world
     }
 
     #[cfg(test)]
-    pub fn ensure_floor(&mut self, x: i32, y: i32, z: i32) {
-        self.test_solid(x, y, z);
-    }
-
-    #[cfg(test)]
-    pub fn ensure_wall(&mut self, x: i32, y: i32, z: i32) {
-        self.test_solid(x, y, z);
-    }
-
-    #[cfg(test)]
-    fn test_solid(&mut self, x: i32, y: i32, z: i32) {
-        self.chunks
-            .entry((x >> 4, z >> 4))
-            .or_insert_with(|| Column {
-                sections: (0..24).map(|_| None).collect(),
-            });
-        self.set_block(x, y, z, 1);
-    }
-
-    /// Parse a clientbound Chunk Data payload (protocol >= 770 format). Returns
-    /// true if the chunk parsed; a malformed/unexpected layout is dropped.
-    pub fn load_chunk(&mut self, body: &[u8]) -> bool {
-        self.try_load_chunk(body).is_ok()
-    }
-
-    fn try_load_chunk(&mut self, body: &[u8]) -> Result<(), ()> {
-        let mut reader = PayloadReader::new(body);
-        let cx = reader.read_i32().map_err(|_| ())?;
-        let cz = reader.read_i32().map_err(|_| ())?;
-
-        // heightmaps: array of { type: varint, data: varint-prefixed i64[] }
-        let heightmaps = reader.read_varint().map_err(|_| ())?;
-        for _ in 0..heightmaps {
-            reader.read_varint().map_err(|_| ())?;
-            let longs = reader.read_varint().map_err(|_| ())? as usize;
-            reader.skip(longs * 8).map_err(|_| ())?;
-        }
-
-        let data_len = reader.read_varint().map_err(|_| ())? as usize;
-        let chunk_bytes = reader.read_bytes(data_len).map_err(|_| ())?;
-
-        let mut section_reader = PayloadReader::new(chunk_bytes);
-        let mut sections = Vec::new();
-        while section_reader.remaining() > 0 {
-            let _block_count = section_reader.read_i16().map_err(|_| ())?;
-            let section = parse_block_states(&mut section_reader)?;
-            skip_paletted(&mut section_reader, 3, 64)?; // biomes (64 cells)
-            sections.push(Some(section));
-        }
-
-        self.chunks.insert((cx, cz), Column { sections });
-        Ok(())
-    }
-}
-
-// 1.21.5+ (protocol >= 770) chunk containers carry no data-array length prefix;
-// the number of longs is computed from bits-per-entry and the container size.
-fn long_count(bits: u8, capacity: usize) -> usize {
-    let per_long = 64 / bits as usize;
-    if per_long == 0 {
-        return 0;
-    }
-    (capacity + per_long - 1) / per_long
-}
-
-fn parse_block_states(reader: &mut PayloadReader) -> Result<Section, ()> {
-    let bits = reader.read_u8().map_err(|_| ())?;
-    if bits == 0 {
-        let value = reader.read_varint().map_err(|_| ())? as u32;
-        return Ok(Section::Uniform(value));
-    }
-    let palette = if bits <= 8 {
-        let len = reader.read_varint().map_err(|_| ())? as usize;
-        let mut table = Vec::with_capacity(len);
-        for _ in 0..len {
-            table.push(reader.read_varint().map_err(|_| ())? as u32);
-        }
-        Some(table)
-    } else {
-        None
-    };
-    let longs = long_count(bits, 4096);
-    let mut data = Vec::with_capacity(longs);
-    for _ in 0..longs {
-        data.push(reader.read_i64().map_err(|_| ())? as u64);
-    }
-    Ok(Section::Paletted { bits, palette, data })
-}
-
-fn skip_paletted(reader: &mut PayloadReader, max_indirect_bits: u8, capacity: usize) -> Result<(), ()> {
-    let bits = reader.read_u8().map_err(|_| ())?;
-    if bits == 0 {
-        reader.read_varint().map_err(|_| ())?;
-        return Ok(());
-    }
-    if bits <= max_indirect_bits {
-        let len = reader.read_varint().map_err(|_| ())? as usize;
-        for _ in 0..len {
-            reader.read_varint().map_err(|_| ())?;
+    pub fn flood(&mut self, from: (i32, i32, i32), to: (i32, i32, i32)) {
+        let water = crate::versions::newest()
+            .blocks
+            .iter()
+            .find(|range| range.2 & LIQUID != 0)
+            .map(|range| range.0)
+            .expect("water state");
+        for x in from.0..=to.0 {
+            for y in from.1..=to.1 {
+                for z in from.2..=to.2 {
+                    self.set_block(x, y, z, water);
+                }
+            }
         }
     }
-    let longs = long_count(bits, capacity);
-    reader.skip(longs * 8).map_err(|_| ())?;
-    Ok(())
-}
-
-const DENSE_LONGS: usize = (4096 + (64 / 15) - 1) / (64 / 15);
-
-fn put_dense(longs: &mut [u64], index: usize, value: u32) {
-    let per_long = 64 / 15;
-    let long_index = index / per_long;
-    let offset = (index % per_long) * 15;
-    let mask = (1u64 << 15) - 1;
-    longs[long_index] &= !(mask << offset);
-    longs[long_index] |= ((value as u64) & mask) << offset;
-}
-
-/// Writes `state` into an existing paletted section. Returns false when the
-/// section's palette cannot represent the state, so the caller can rebuild it.
-fn write_block(bits: u8, palette: &Option<Vec<u32>>, data: &mut [u64], x: i32, y: i32, z: i32, state: u32) -> bool {
-    let index = ((y & 15) as usize) * 256 + ((z & 15) as usize) * 16 + (x & 15) as usize;
-    let bits = bits as usize;
-    let per_long = 64 / bits;
-    if per_long == 0 {
-        return false;
-    }
-    let value = match palette {
-        Some(table) => match table.iter().position(|v| *v == state) {
-            Some(position) => position as u64,
-            None => return false,
-        },
-        None => state as u64,
-    };
-    let long_index = index / per_long;
-    if long_index >= data.len() {
-        return false;
-    }
-    let offset = (index % per_long) * bits;
-    let mask = (1u64 << bits) - 1;
-    data[long_index] &= !(mask << offset);
-    data[long_index] |= (value & mask) << offset;
-    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::write_varint;
 
-    fn dense_section(fill: u32) -> Section {
-        let mut data = vec![0u64; DENSE_LONGS];
-        for index in 0..4096usize {
-            put_dense(&mut data, index, fill);
-        }
-        Section::Paletted { bits: 15, palette: None, data }
-    }
-
-    #[test]
-    fn indirect_palette_decode() {
-        // bits = 4, per_long = 16, palette maps index 1 -> state 100.
-        let mut word = 0u64;
-        word |= 1 << (0 * 4); // (0,0,0) -> palette index 1
-        word |= 1 << (5 * 4); // index 5 = (0,0,5)? -> arbitrary, just another cell
-        let section = Section::Paletted {
-            bits: 4,
-            palette: Some(vec![0, 100]),
-            data: vec![word],
-        };
-        assert_eq!(section.block(0, 0, 0), 100);
-        assert_eq!(section.block(1, 0, 0), 0);
-    }
-
-    #[test]
-    fn uniform_decode() {
-        let section = Section::Uniform(42);
-        assert_eq!(section.block(3, 7, 9), 42);
-    }
-
-    #[test]
-    fn surface_and_solid() {
-        let mut world = World::new(774);
-        // One solid uniform section (state 1 = stone range) at the bottom.
-        let mut sections: Vec<Option<Section>> = (0..24).map(|_| None).collect();
-        sections[0] = Some(Section::Uniform(1));
-        world.chunks.insert((0, 0), Column { sections });
-
-        assert!(world.is_solid(5, -64, 5)); // bottom section is solid
-        assert!(!world.is_solid(5, 40, 5)); // empty section above -> air
-        // Surface sits just above the top of the solid section (y = -64..-49).
-        assert_eq!(world.surface_y(5, 100, 5), Some(-48));
-        assert!(world.passable_column(5, -48, 5));
-    }
-
-    fn uniform_container(buf: &mut Vec<u8>, value: u32) {
-        buf.push(0); // bits per entry = 0 (single value)
-        crate::protocol::write_varint(buf, value as i32);
-        // no length prefix, no longs (1.21.5+ format)
-    }
-
-    #[test]
-    fn parse_real_chunk_no_size_prefix() {
-        // Build a chunk packet: section 0 solid stone (state 1), rest air.
+    fn chunk_body(protocol: i32) -> Vec<u8> {
         let mut sections = Vec::new();
-        for i in 0..24 {
-            crate::protocol::write_u16(&mut sections, 0); // block count (i16)
-            uniform_container(&mut sections, if i == 0 { 1 } else { 0 }); // blocks
-            uniform_container(&mut sections, 0); // biomes
+        for index in 0..24 {
+            sections.extend_from_slice(&0i16.to_be_bytes());
+            if protocol >= 775 {
+                sections.extend_from_slice(&0i16.to_be_bytes());
+            }
+            if index == 0 {
+                sections.push(4);
+                write_varint(&mut sections, 2);
+                write_varint(&mut sections, 0);
+                write_varint(&mut sections, 1);
+                if protocol < 770 {
+                    write_varint(&mut sections, 256);
+                }
+                for _ in 0..256 {
+                    sections.extend_from_slice(&0x1111_1111_1111_1111u64.to_be_bytes());
+                }
+            } else {
+                sections.push(0);
+                write_varint(&mut sections, 0);
+                if protocol < 770 {
+                    write_varint(&mut sections, 0);
+                }
+            }
+            sections.push(0);
+            write_varint(&mut sections, 0);
+            if protocol < 770 {
+                write_varint(&mut sections, 0);
+            }
         }
         let mut body = Vec::new();
-        crate::protocol::write_i64(&mut body, 0); // x (i32) high word
-        // write_i64 wrote 8 bytes; we actually need two i32. Rebuild cleanly:
-        body.clear();
-        body.extend_from_slice(&0i32.to_be_bytes()); // x
-        body.extend_from_slice(&0i32.to_be_bytes()); // z
-        crate::protocol::write_varint(&mut body, 0); // heightmaps count
-        crate::protocol::write_varint(&mut body, sections.len() as i32); // chunkData length
+        body.extend_from_slice(&0i32.to_be_bytes());
+        body.extend_from_slice(&0i32.to_be_bytes());
+        if protocol >= 770 {
+            write_varint(&mut body, 0);
+        } else {
+            body.extend_from_slice(&[10, 0]);
+        }
+        write_varint(&mut body, sections.len() as i32);
         body.extend_from_slice(&sections);
-
-        let mut world = World::new(774);
-        world.load_chunk(&body);
-        assert_eq!(world.loaded_chunks(), 1, "chunk should parse, not be dropped");
-        assert!(world.is_solid(3, -64, 5), "section 0 should be solid stone");
-        assert!(!world.is_solid(3, 40, 5), "upper sections are air");
-        assert_eq!(world.surface_y(3, 100, 5), Some(-48));
+        body.push(0);
+        body
     }
 
     #[test]
-    fn set_block_edits_in_place() {
-        let mut world = World::new(774);
-        let sections: Vec<Option<Section>> = (0..24).map(|_| None).collect();
-        world.chunks.insert((0, 0), Column { sections });
-        world.set_block(2, -60, 3, 1);
-        assert!(world.is_solid(2, -60, 3));
-        world.set_block(2, -60, 3, 0);
-        assert!(!world.is_solid(2, -60, 3));
+    fn parses_every_chunk_layout() {
+        for protocol in [767, 774, 775] {
+            let column = parse_column(protocol, &chunk_body(protocol)).unwrap();
+            assert_eq!(column.sections.len(), 24, "protocol {protocol}");
+            let mut world = World::new(BlockTable::for_spec(crate::versions::newest()));
+            world.insert(Arc::new(column));
+            assert_eq!(world.height(3, -64, 5), 1.0, "protocol {protocol}");
+            assert_eq!(world.height(3, 0, 5), 0.0, "protocol {protocol}");
+        }
+    }
+
+    #[test]
+    fn identical_chunks_are_parsed_once() {
+        let cache = ChunkCache::default();
+        let body = chunk_body(775);
+        let first = cache
+            .get_or_parse(&body, || parse_column(775, &body))
+            .unwrap();
+        let second = cache
+            .get_or_parse(&body, || panic!("parsed twice"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn block_change_does_not_leak_into_other_bots() {
+        let mut mine = World::flat(63, 1);
+        let mut theirs = World::new(BlockTable::for_spec(crate::versions::newest()));
+        theirs.insert(mine.chunks[&(0, 0)].clone());
+        mine.set_block(1, 63, 1, 0);
+        assert_eq!(mine.height(1, 63, 1), 0.0);
+        assert_eq!(theirs.height(1, 63, 1), 1.0);
     }
 }

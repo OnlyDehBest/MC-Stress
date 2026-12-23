@@ -24,13 +24,13 @@ There are no headless game clients and no Node runtime. Each bot is a small asyn
 
 ## Features
 
-- **Raw protocol clients**: handshake, login, configuration and play states implemented by hand on tokio, with compression, keep-alives and teleport confirms handled per bot.
-- **Multi-protocol**: the server version is detected through Server List Ping, or you can pin a protocol manually. Packet IDs are mapped per version from 1.20.2 to 26.1.
-- **Realistic load**: per-bot view distance, spawn dispersion, and walking or sprinting at vanilla speeds, so each bot costs the server about as much as a real player.
+- **Raw protocol clients**: handshake, login, configuration and play states implemented by hand on tokio, with compression, keep-alives, pings, teleport confirms, chunk batch acknowledgements, resource packs, respawn and reconfiguration handled per bot.
+- **Multi-protocol**: 1.20.2 to 26.3. The server version is detected through Server List Ping, or you can pin a protocol manually.
+- **World simulation**: bots parse the chunks they receive, apply gravity and collisions, find paths with A*, avoid hazards, step, jump and swim.
+- **Player activity**: chat, commands, arm swings, block mining, attacks on nearby mobs and item use, each on a timer.
 - **Seven bot models**: from a parked connection to a sprinting explorer that streams fresh chunks.
-- **Player activity**: optional chat messages, commands and arm swings on a timer, to exercise chat plugins, command handlers and packet listeners.
-- **Live dashboard**: bots online, moving bots, latency, players online, errors and kicks, plus a load-over-time chart, pushed over WebSocket every second.
-- **Breaking-point detection**: flags the bot count at which latency exceeds twice the baseline plus 60 ms, or at which the server starts kicking.
+- **Live dashboard**: bots online and moving, server TPS, ping, kicks and errors, chunks received, position corrections and a load-over-time chart, pushed over WebSocket every second.
+- **Breaking-point detection**: flags the load at which the server stays below 18 TPS, ping exceeds twice the baseline plus 60 ms, or bots start being kicked or lost.
 - **Private link**: a random access key protects the dashboard, so you can reach it safely from your phone.
 - **Single binary**: the dashboard is embedded at compile time, with nothing extra to deploy.
 
@@ -69,9 +69,11 @@ PORT=8080 MC_STRESS_KEY=myLongSecretKey123 cargo run --release
 
 ### Server requirements
 
-- The target server must run with `online-mode=false`.
-- Bots move on a constant `y`, so disable movement anti-cheat for the duration of the test.
-- The breaking point is a proxy based on latency and kicks. For real TPS, run `/spark tps` alongside the test.
+- `online-mode=false` in `server.properties`.
+- Whitelist off (recent servers enable it by default).
+- `max-players` at least as high as the number of bots.
+- `connection-throttle: -1` in `bukkit.yml`, otherwise fast ramps from one IP are refused.
+- Bots follow vanilla-like movement, but anti-cheat plugins have not been tested against them. Exempt the bot nickname or disable the movement checks if you see kicks.
 
 > Only stress-test servers you own or are authorised to test.
 
@@ -93,7 +95,10 @@ Every option is set from the dashboard.
 | Chat message | off | Sent periodically by every bot |
 | Command | off | Run periodically by every bot (no leading `/` needed) |
 | Swing | off | Periodic arm swings |
-| Actions every s | `5` | Interval for chat, command and swing |
+| Mine | off | Break a block next to the bot |
+| Attack | off | Hit the nearest mob or player in reach |
+| Interact | off | Use the held item |
+| Actions every s | `5` | Interval for all of the actions above |
 
 ## Bot models
 
@@ -113,14 +118,28 @@ Listed from lightest to heaviest server cost:
 
 | Version | Protocol | | Version | Protocol |
 |---|---|---|---|---|
-| 1.20.2 | 764 | | 1.21.5 | 770 |
-| 1.20.4 | 765 | | 1.21.6 | 771 |
-| 1.20.6 | 766 | | 1.21.8 | 772 |
-| 1.21.1 | 767 | | 1.21.9 | 773 |
-| 1.21.3 | 768 | | 1.21.11 | 774 |
-| 1.21.4 | 769 | | 26.1 | 775 |
+| 1.20.2 | 764 | | 1.21.6 | 771 |
+| 1.20.4 | 765 | | 1.21.8 | 772 |
+| 1.20.6 | 766 | | 1.21.9 | 773 |
+| 1.21.1 | 767 | | 1.21.11 | 774 |
+| 1.21.3 | 768 | | 26.1 | 775 |
+| 1.21.4 | 769 | | 26.2 | 776 |
+| 1.21.5 | 770 | | 26.3 | 777 |
 
-If the detected version is not recognised, MC-Stress falls back to 1.21.1. You can force a protocol or add a mapping in `src/versions.rs`.
+Checked against live Paper servers: 1.20.4, 1.21.1, 1.21.4, 1.21.8, 1.21.11, 26.1.2, 26.2 and 26.3. The other rows use packet tables that have not been run against a server.
+
+If the server reports a protocol that is not in the table, MC-Stress uses the closest older one, which works only if the server accepts it (ViaVersion / ViaBackwards). 26.4 changes the login flow and is not supported yet.
+
+### Adding a version
+
+Packet IDs, block collision shapes and entity categories are generated into `src/versions/tables.rs`; do not edit that file by hand.
+
+```bash
+JAVA_HOME=/path/to/jdk-25 tools/official.py out 26.1.2 26.2 26.3
+tools/generate.py path/to/minecraft-data/data out
+```
+
+`tools/official.py` downloads the official server jar and extracts the data from it. `tools/generate.py` takes versions up to 1.21.11 from [minecraft-data](https://www.npmjs.com/package/minecraft-data). Packet layouts can change too, so test a new version against a real server.
 
 ## HTTP API
 
@@ -145,23 +164,35 @@ Every request needs the key, either as the `mcs_key` cookie or by visiting `/?ke
 curl -X POST http://localhost:3000/api/stop -H 'Cookie: mcs_key=YOUR_KEY'
 ```
 
+Other fields: `protocol`, `nickname`, `chatMessage`, `command`, `swing`, `mine`, `attack`, `interact`.
+
 Omitted fields use these defaults: `target` 20, `step` 5, `intervalMs` 3000, `viewDistance` 8, `spreadSeconds` 6, `mode` `sentry`, `actionIntervalMs` 5000.
 
 ## Project layout
 
 ```
 src/
-  main.rs      axum server, routes, metrics loop
-  access.rs    private-link access key
-  browser.rs   startup links, browser opening
-  swarm.rs     bot orchestration, ramp-up, breaking-point logic
-  bot.rs       single bot: connection, states, movement, activity
-  model.rs     bot models and movement profiles
-  protocol.rs  VarInt, packet framing, compression
-  versions.rs  per-version packet ID mappings
-  slp.rs       Server List Ping (version detection, latency)
-public/        dashboard (embedded into the binary)
-site/          project website (GitHub Pages)
+  main.rs        axum server, routes, metrics loop
+  access.rs      private-link access key
+  browser.rs     startup links, browser opening
+  swarm.rs       bot orchestration and ramp-up
+  breaking.rs    breaking-point detection
+  stats.rs       live counters, TPS meter
+  bot/           one task per bot: connection, inbound, outbound
+  protocol/      VarInt, packet framing, compression, NBT
+  versions/      per-version protocol tables (tables.rs is generated)
+  world.rs       chunk parsing, shared chunk cache, block states
+  physics.rs     gravity, collisions, jumping, swimming
+  pathfind.rs    A* over the parsed world
+  behaviour.rs   movement decisions for each bot model
+  model.rs       bot models and movement profiles
+  entities.rs    tracking of attackable entities
+  slp.rs         Server List Ping (version detection, latency)
+  text.rs        kick reason formatting
+  limits.rs      open file limit
+tools/           protocol table generation
+public/          dashboard (embedded into the binary)
+site/            project website (GitHub Pages)
 ```
 
 ## Disclaimer

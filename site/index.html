@@ -45,7 +45,7 @@
         </div>
         <ul class="facts">
           <li><b>7</b><span>bot models</span></li>
-          <li><b>12</b><span>protocol versions</span></li>
+          <li><b>14</b><span>protocol versions</span></li>
           <li><b>1</b><span>binary, no deps</span></li>
         </ul>
       </div>
@@ -75,32 +75,32 @@
         <article class="card">
           <svg class="ico lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>
           <h3>Raw protocol clients</h3>
-          <p>Handshake, login, configuration and play states implemented by hand on tokio. Compression, keep-alives and teleport confirms handled per bot.</p>
+          <p>Handshake, login, configuration and play states implemented by hand on tokio. Compression, keep-alives, teleport confirms and respawns handled per bot.</p>
         </article>
         <article class="card">
           <svg class="ico lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l5-6 4 4 5-7 4 5"/></svg>
           <h3>Live dashboard</h3>
-          <p>An axum web console streams bots online, movement, server latency and errors over WebSocket every second, with a load-over-time chart.</p>
+          <p>An axum web console streams bots online, movement, server TPS, ping, kicks and errors over WebSocket every second, with a load-over-time chart.</p>
         </article>
         <article class="card">
           <svg class="ico lg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
           <h3>Breaking-point detection</h3>
-          <p>Bots join in configurable batches and intervals; MC-Stress pings the server continuously and flags the load where latency and kicks spike.</p>
+          <p>Bots join in configurable batches and intervals; MC-Stress flags the load where TPS drops, ping spikes or bots start being kicked.</p>
         </article>
         <article class="card">
           <svg class="ico lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><path d="M8 4v16"/></svg>
           <h3>Multi-protocol</h3>
-          <p>Auto-detects the server version via Server List Ping, or pin one manually. Packet IDs are mapped per version from 1.20.2 up to 26.1.</p>
+          <p>Auto-detects the server version via Server List Ping, or pin one manually. Packet IDs are mapped per version from 1.20.2 up to 26.3.</p>
         </article>
         <article class="card">
           <svg class="ico lg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>
           <h3>Realistic players</h3>
-          <p>Per-bot view distance, spawn dispersion, walking and sprinting at vanilla speeds — so each bot costs the server about what a real player does.</p>
+          <p>Bots read the chunks they receive, walk, jump, swim and find paths around obstacles, so each one costs the server about what a real player does.</p>
         </article>
         <article class="card">
           <svg class="ico lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           <h3>Player activity</h3>
-          <p>Optional chat messages, commands and arm swings on a timer, to exercise chat plugins, command handlers and packet listeners.</p>
+          <p>Optional chat, commands, mining, attacks and item use on a timer, to exercise plugins, command handlers and packet listeners.</p>
         </article>
       </div>
     </section>
@@ -122,7 +122,7 @@
 
     <section id="versions" class="wrap block">
       <h2>Supported versions</h2>
-      <p class="sec-sub">Protocol is detected automatically via Server List Ping; unrecognised versions fall back to 1.21.1, or you can force one manually.</p>
+      <p class="sec-sub">Protocol is detected automatically via Server List Ping; newer versions use the latest table (the server needs ViaBackwards), or you can force one manually.</p>
       <div class="versions">
         <span class="ver"><b>1.20.2</b><small>764</small></span>
         <span class="ver"><b>1.20.4</b><small>765</small></span>
@@ -134,8 +134,10 @@
         <span class="ver"><b>1.21.6</b><small>771</small></span>
         <span class="ver"><b>1.21.8</b><small>772</small></span>
         <span class="ver"><b>1.21.9</b><small>773</small></span>
-        <span class="ver new"><b>1.21.11</b><small>774</small></span>
+        <span class="ver"><b>1.21.11</b><small>774</small></span>
         <span class="ver"><b>26.1</b><small>775</small></span>
+        <span class="ver"><b>26.2</b><small>776</small></span>
+        <span class="ver new"><b>26.3</b><small>777</small></span>
       </div>
     </section>
 
@@ -164,14 +166,14 @@
           <span class="n">3</span>
           <div>
             <h3>Configure and press Start</h3>
-            <p>Host, port, bot count, batch size, interval, view distance, dispersion and bot model. Run <code>/spark tps</code> alongside for true TPS.</p>
+            <p>Host, port, bot count, batch size, interval, view distance, dispersion and bot model. Server TPS is shown live on the dashboard.</p>
           </div>
         </div>
       </div>
 
       <div class="note">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
-        <p>The target server must run with <code>online-mode=false</code>, and movement anti-cheat should be disabled during the test (bots move on a constant <code>y</code>). Only stress-test servers you own or are authorised to test.</p>
+        <p>The target server must run with <code>online-mode=false</code>, the whitelist off and, for fast ramps, <code>connection-throttle: -1</code>. Only stress-test servers you own or are authorised to test.</p>
       </div>
     </section>
   </main>

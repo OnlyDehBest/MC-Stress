@@ -1,7 +1,14 @@
-use std::time::Duration;
+pub const WALK_PER_TICK: f64 = 4.317 / 20.0;
+pub const SPRINT_PER_TICK: f64 = 5.612 / 20.0;
 
-pub const WALK_BLOCKS_PER_SECOND: f64 = 4.3;
-pub const SPRINT_BLOCKS_PER_SECOND: f64 = 5.6;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Travel {
+    Hold,
+    Jitter,
+    Wander,
+    Roam,
+    Explore,
+}
 
 #[derive(Clone, Copy)]
 pub enum BotModel {
@@ -14,17 +21,9 @@ pub enum BotModel {
     Voyager,
 }
 
-pub struct ContinuousMovement {
-    pub tick: Duration,
-    pub blocks_per_tick: f64,
-    pub keep_heading: bool,
-    pub oscillate_in_place: bool,
-}
-
 pub struct MovementProfile {
-    pub disperse: bool,
     pub disperse_scale: f64,
-    pub continuous: Option<ContinuousMovement>,
+    pub travel: Travel,
 }
 
 impl BotModel {
@@ -53,62 +52,18 @@ impl BotModel {
     }
 
     pub fn profile(&self) -> MovementProfile {
-        match self {
-            BotModel::Idle => MovementProfile {
-                disperse: false,
-                disperse_scale: 1.0,
-                continuous: None,
-            },
-            BotModel::Sentry => MovementProfile {
-                disperse: true,
-                disperse_scale: 1.0,
-                continuous: None,
-            },
-            BotModel::Spread => MovementProfile {
-                disperse: true,
-                disperse_scale: 4.0,
-                continuous: None,
-            },
-            BotModel::Wanderer => MovementProfile {
-                disperse: true,
-                disperse_scale: 1.0,
-                continuous: Some(ContinuousMovement {
-                    tick: Duration::from_secs(1),
-                    blocks_per_tick: 0.6,
-                    keep_heading: false,
-                    oscillate_in_place: false,
-                }),
-            },
-            BotModel::Movement => MovementProfile {
-                disperse: false,
-                disperse_scale: 1.0,
-                continuous: Some(ContinuousMovement {
-                    tick: Duration::from_millis(50),
-                    blocks_per_tick: 0.3,
-                    keep_heading: true,
-                    oscillate_in_place: true,
-                }),
-            },
-            BotModel::Runner => MovementProfile {
-                disperse: true,
-                disperse_scale: 1.0,
-                continuous: Some(ContinuousMovement {
-                    tick: Duration::from_millis(100),
-                    blocks_per_tick: WALK_BLOCKS_PER_SECOND / 10.0,
-                    keep_heading: true,
-                    oscillate_in_place: false,
-                }),
-            },
-            BotModel::Voyager => MovementProfile {
-                disperse: true,
-                disperse_scale: 1.0,
-                continuous: Some(ContinuousMovement {
-                    tick: Duration::from_millis(50),
-                    blocks_per_tick: SPRINT_BLOCKS_PER_SECOND / 20.0,
-                    keep_heading: true,
-                    oscillate_in_place: false,
-                }),
-            },
+        let (disperse_scale, travel) = match self {
+            BotModel::Idle => (0.0, Travel::Hold),
+            BotModel::Sentry => (1.0, Travel::Hold),
+            BotModel::Spread => (4.0, Travel::Hold),
+            BotModel::Wanderer => (1.0, Travel::Wander),
+            BotModel::Movement => (0.0, Travel::Jitter),
+            BotModel::Runner => (1.0, Travel::Roam),
+            BotModel::Voyager => (1.0, Travel::Explore),
+        };
+        MovementProfile {
+            disperse_scale,
+            travel,
         }
     }
 }
