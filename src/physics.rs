@@ -107,6 +107,7 @@ impl Body {
         if !world.is_loaded(self.x.floor() as i32, self.z.floor() as i32) {
             return Outcome::Moved;
         }
+        self.has_seen_terrain = true;
         self.velocity_y = 0.0;
         self.on_ground = false;
         if self.y < altitude {
@@ -369,6 +370,17 @@ mod tests {
         let before = player.y;
         player.tick(&world, 0.0, 0.0);
         assert!((before - player.y - 0.1).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn a_bot_that_only_flew_still_sinks_over_a_missing_chunk() {
+        let world = World::flat(63, 0);
+        let mut player = body(8.0, 200.0, 8.0);
+        player.fly(&world, 0.0, 0.0, 200.0);
+        player.x = 100.0;
+        let before = player.y;
+        player.tick(&world, 0.0, 0.0);
+        assert!(player.y < before);
     }
 
     #[test]
