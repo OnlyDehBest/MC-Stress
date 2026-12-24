@@ -12,6 +12,7 @@ use tokio::time::{interval, MissedTickBehavior};
 use crate::bot::{probe_join, run_bot, BotConfig, Ending};
 use crate::breaking::BreakingPoint;
 use crate::model::BotModel;
+use crate::modules::{Conductor, Modules, LEADER};
 use crate::stats::Stats;
 use crate::versions::{self, ProtocolSpec};
 use crate::world::ChunkCache;
@@ -40,6 +41,9 @@ pub struct StartRequest {
     pub attack: bool,
     pub interact: bool,
     pub action_interval_ms: u64,
+    pub attack_interval_ms: u64,
+    pub mine_interval_ms: u64,
+    pub modules: Modules,
 }
 
 impl Default for StartRequest {
@@ -62,6 +66,9 @@ impl Default for StartRequest {
             attack: false,
             interact: false,
             action_interval_ms: 5000,
+            attack_interval_ms: 0,
+            mine_interval_ms: 0,
+            modules: Modules::default(),
         }
     }
 }
@@ -72,6 +79,7 @@ struct Run {
     endpoint: (SocketAddr, String),
     version: String,
     reports_tick_times: bool,
+    needs_operator: bool,
 }
 
 struct Ramp {
@@ -83,6 +91,7 @@ struct Ramp {
 pub struct BotSwarm {
     pub stats: Stats,
     pub chunk_cache: ChunkCache,
+    pub conductor: Conductor,
     running: AtomicBool,
     dispatched: AtomicUsize,
     target: AtomicUsize,
@@ -100,6 +109,14 @@ fn cleaned(value: Option<&str>, strip_slash: bool) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
+fn command_list(value: Option<&str>) -> Vec<String> {
+    value
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|command| cleaned(Some(command), true))
+        .collect()
+}
+
 fn bot_name(prefix: &str, number: usize) -> String {
     let suffix = format!("_{number}");
     let room = MAX_NAME.saturating_sub(suffix.len());
@@ -113,6 +130,7 @@ impl BotSwarm {
         Arc::new(BotSwarm {
             stats: Stats::default(),
             chunk_cache: ChunkCache::default(),
+            conductor: Conductor::default(),
             running: AtomicBool::new(false),
             dispatched: AtomicUsize::new(0),
             target: AtomicUsize::new(0),
@@ -138,6 +156,7 @@ impl BotSwarm {
 
     pub fn report(&self, username: &str, ending: Ending) {
         let (counter, reason) = match ending {
+            Ending::Left => return,
             Ending::Kicked(reason) => (
                 &self.stats.kicks,
                 format!("kicked: {}", text::plain(&reason)),
@@ -156,7 +175,7 @@ impl BotSwarm {
             self.log(format!("{username}: {reason}"));
             let lower = reason.to_ascii_lowercase();
             if lower.contains("throttl") {
-                self.log("Hint: set settings.connection-throttle to -1 in bukkit.yml, or raise the interval.".into());
+                self.log("Hint: set connection-throttle to -1 (bukkit.yml, or paper-global.yml on 26.4+), or raise the interval.".into());
             }
             if lower.contains("spam") {
                 self.log("Hint: the server anti-spam kicks bots that chat too often: raise the action interval.".into());
@@ -202,6 +221,14 @@ impl BotSwarm {
         let step = request.step.max(1);
         let interval_ms = request.interval_ms.max(250);
         let model = BotModel::parse(&request.mode);
+        let action_interval = Duration::from_millis(request.action_interval_ms.max(500));
+        let own_interval = |millis: u64| {
+            if millis == 0 {
+                action_interval
+            } else {
+                Duration::from_millis(millis.max(250))
+            }
+        };
         let mut config = BotConfig {
             host: host.clone(),
             port: request.port,
@@ -211,12 +238,15 @@ impl BotSwarm {
             spread_seconds: request.spread_seconds.clamp(0.0, 600.0),
             model,
             chat_message: cleaned(request.chat_message.as_deref(), false),
-            command: cleaned(request.command.as_deref(), true),
+            commands: command_list(request.command.as_deref()),
+            modules: request.modules.normalized(),
+            attack_interval: own_interval(request.attack_interval_ms),
+            mine_interval: own_interval(request.mine_interval_ms),
             swing: request.swing,
             mine: request.mine,
             attack: request.attack,
             interact: request.interact,
-            action_interval: Duration::from_millis(request.action_interval_ms.max(500)),
+            action_interval,
         };
         if request.protocol.is_none() {
             config.spec = self.confirm_spec(&config, &nickname).await;
@@ -224,9 +254,10 @@ impl BotSwarm {
         let spec = config.spec;
         let config = Arc::new(config);
 
+        let leader = bot_name(&nickname, LEADER as usize);
         let actions: Vec<&str> = [
             (config.chat_message.is_some(), "chat"),
-            (config.command.is_some(), "command"),
+            (!config.commands.is_empty(), "command"),
             (config.swing, "swing"),
             (config.mine, "mine"),
             (config.attack, "attack"),
@@ -234,6 +265,7 @@ impl BotSwarm {
         ]
         .iter()
         .filter_map(|(enabled, name)| enabled.then_some(*name))
+        .chain(config.modules.labels())
         .collect();
         let actions = if actions.is_empty() {
             "none".to_string()
@@ -242,6 +274,7 @@ impl BotSwarm {
         };
 
         self.stats.reset();
+        self.conductor.reset();
         self.reasons().clear();
         self.dispatched.store(0, Ordering::Relaxed);
         self.target.store(target, Ordering::Relaxed);
@@ -257,6 +290,13 @@ impl BotSwarm {
             model.label()
         ));
 
+        let needs_operator = config.modules.needs_operator();
+        if needs_operator {
+            self.log(format!(
+                "These modules need operator rights: run `op {leader}` on the server."
+            ));
+        }
+
         let ramp = Ramp {
             target,
             nickname,
@@ -271,6 +311,7 @@ impl BotSwarm {
             endpoint: (address, host),
             version: format!("{} ({})", spec.name, spec.protocol),
             reports_tick_times: spec.play_in.debug_sample >= 0,
+            needs_operator,
         });
         self.running.store(true, Ordering::SeqCst);
         Ok(())
@@ -407,13 +448,15 @@ impl BotSwarm {
             }
             point.at_bots
         };
-        let (version, reports_tick_times) = self
-            .run
-            .lock()
-            .await
-            .as_ref()
-            .map(|run| (run.version.clone(), run.reports_tick_times))
-            .unzip();
+        let (version, reports_tick_times, needs_operator) = match self.run.lock().await.as_ref() {
+            Some(run) => (
+                Some(run.version.clone()),
+                Some(run.reports_tick_times),
+                run.needs_operator,
+            ),
+            None => (None, None, false),
+        };
+        let operator = needs_operator.then(|| self.conductor.operator());
         let mspt = stats.mspt.current().filter(|_| running && connected > 0);
         let server = status.map(|status| {
             serde_json::json!({ "latency": status.latency_ms, "online": status.online, "max": status.max, "name": status.version_name })
@@ -429,6 +472,8 @@ impl BotSwarm {
                     "kicks": kicks,
                     "chunks": stats.chunks.load(Ordering::Relaxed),
                     "corrections": stats.corrections.load(Ordering::Relaxed),
+                    "rejoins": stats.rejoins.load(Ordering::Relaxed),
+                    "operator": operator,
                     "tps": tps,
                     "mspt": mspt.map(|mspt| mspt.average),
                     "msptMax": mspt.map(|mspt| mspt.max),
@@ -465,6 +510,12 @@ mod tests {
         assert_eq!(bot_name("Bot", 7), "Bot_7");
         assert_eq!(bot_name("AVeryLongNickname", 120), "AVeryLongNic_120");
         assert_eq!(bot_name("AVeryLongNickname", 120).len(), 16);
+    }
+
+    #[test]
+    fn several_commands_are_split_on_semicolons() {
+        assert_eq!(command_list(Some("/spawn; home ;;")), ["spawn", "home"]);
+        assert!(command_list(None).is_empty());
     }
 
     #[test]

@@ -21,13 +21,20 @@ pub struct Stats {
     pub kicks: AtomicUsize,
     pub chunks: AtomicUsize,
     pub corrections: AtomicUsize,
+    pub rejoins: AtomicUsize,
     pub tps: TpsMeter,
     pub mspt: MsptMeter,
 }
 
 impl Stats {
     pub fn reset(&self) {
-        for counter in [&self.errors, &self.kicks, &self.chunks, &self.corrections] {
+        for counter in [
+            &self.errors,
+            &self.kicks,
+            &self.chunks,
+            &self.corrections,
+            &self.rejoins,
+        ] {
             counter.store(0, Ordering::Relaxed);
         }
         self.tps.reset();

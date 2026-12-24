@@ -28,6 +28,7 @@ There are no headless game clients and no Node runtime. Each bot is a small asyn
 - **Multi-protocol**: 1.20.2 to 26.4.1. The server version is detected through Server List Ping, or you can pin a protocol manually.
 - **World simulation**: bots parse the chunks they receive, apply gravity and collisions, find paths with A*, avoid hazards, step, jump and swim.
 - **Player activity**: chat, commands, arm swings, block mining, attacks on nearby mobs and item use, each on a timer.
+- **Stress modules**: join/quit churn, periodic teleports, creative flight, block building and projectiles, stacked on any bot model.
 - **Seven bot models**: from a parked connection to a sprinting explorer that streams fresh chunks.
 - **Live dashboard**: bots online and moving, server TPS and MSPT, ping, kicks and errors, chunks received and a load-over-time chart, pushed over WebSocket every second.
 - **Breaking-point detection**: flags the load at which the server stays below 18 TPS or ping exceeds twice the baseline plus 60 ms for 12 seconds, or bots start being kicked or lost.
@@ -83,7 +84,7 @@ PORT=8080 MC_STRESS_KEY=myLongSecretKey123 cargo run --release
 - `online-mode=false` in `server.properties`.
 - Whitelist off (recent servers enable it by default).
 - `max-players` at least as high as the number of bots.
-- `connection-throttle: -1` in `bukkit.yml`, otherwise fast ramps from one IP are refused.
+- `connection-throttle: -1` in `bukkit.yml` (`paper-global.yml` on Paper 26.4+), otherwise fast ramps from one IP are refused.
 - Optional, for MSPT on the dashboard (1.20.5+): give one bot operator rights (`op Bot_1`). The server sends tick times to operators only. In offline mode anyone can join with that name, so `deop` it after the test.
 - Bots follow vanilla-like movement, but anti-cheat plugins have not been tested against them. Exempt the bot nickname or disable the movement checks if you see kicks.
 
@@ -105,12 +106,29 @@ Every option is set from the dashboard.
 | Spread s | `6` | Time spent dispersing from spawn |
 | Bot model | `sentry` | See [Bot models](#bot-models) |
 | Chat message | off | Sent periodically by every bot |
-| Command | off | Run periodically by every bot (no leading `/` needed) |
+| Command | off | Run periodically by every bot (no leading `/` needed). Separate several with `;` and they rotate |
 | Swing | off | Periodic arm swings |
 | Mine | off | Break a block next to the bot |
 | Attack | off | Hit the nearest mob or player in reach |
 | Interact | off | Use the held item |
 | Actions every s | `5` | Interval for all of the actions above |
+| Attack every s / Mine every s | same | Separate interval for attacks and mining |
+
+## Stress modules
+
+Modules load the server harder than a real player would and stack on any bot model. All are off by default.
+
+| Module | What it does | What it loads | Needs op |
+|---|---|---|---|
+| Join/quit every s | Bots leave after about this long (±50%) and rejoin 3-6 s later | Logins, player data, join/quit handlers of plugins | no |
+| Teleport every s | Moves every bot to a random place within the range | Chunk generation, loading and saving | yes |
+| Flight | Creative flight at about 21 blocks/s, at y=220 | Continuous chunk streaming | yes |
+| Build | Places a block next to the bot and breaks it | Block updates, light, item entities | yes |
+| Throw | Throws snowballs or eggs; eggs also hatch chickens | Entities and mob AI | yes |
+
+Only the first bot needs operator rights (`op Bot_1`): it sends `gamemode`, `item replace` and the teleports for all the others, and it never leaves during join/quit. Without flight, a teleport drops the bot from y=200 with a short resistance effect, because `spreadplayers` would freeze the server while it searches for the surface. Teleports are still the heaviest module: older versions can stall for seconds, so start with a long interval. While the server is silent for 3 s, bots hold back commands, chat and actions.
+
+With op-only modules enabled, every bot is switched to survival (creative with Flight). They generate terrain, change blocks and leave chickens behind: run them on a copy of your world. Churn and teleports make MSPT and TPS spikes expected, so read the breaking point with that in mind.
 
 ## Bot models
 
@@ -190,7 +208,7 @@ Every request needs the key, either as the `mcs_key` cookie or by visiting `/?ke
 curl -X POST http://localhost:3000/api/stop -H 'Cookie: mcs_key=YOUR_KEY'
 ```
 
-Other fields: `protocol`, `nickname`, `chatMessage`, `command`, `swing`, `mine`, `attack`, `interact`.
+Other fields: `protocol`, `nickname`, `chatMessage`, `command`, `swing`, `mine`, `attack`, `interact`, `attackIntervalMs`, `mineIntervalMs`, `modules` (`churnSeconds`, `teleportSeconds`, `teleportRange`, `flight`, `build`, `buildIntervalMs`, `throw`: `off`/`snowball`/`egg`, `throwIntervalMs`).
 
 Omitted fields use these defaults: `target` 20, `step` 5, `intervalMs` 3000, `viewDistance` 8, `spreadSeconds` 6, `mode` `sentry`, `actionIntervalMs` 5000.
 
@@ -212,6 +230,7 @@ src/
   pathfind.rs    A* over the parsed world
   behaviour.rs   movement decisions for each bot model
   model.rs       bot models and movement profiles
+  modules.rs     stress modules and the operator bot that drives them
   entities.rs    tracking of attackable entities
   slp.rs         Server List Ping (version detection, latency)
   text.rs        kick reason formatting

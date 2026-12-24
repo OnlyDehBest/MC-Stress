@@ -71,6 +71,8 @@ h1 { margin:0; font-size:30px; font-weight:800; letter-spacing:-.03em; color:var
 pre { margin:0; padding:13px 16px; height:168px; overflow-y:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.65 var(--fm); color:var(--fg); }
 pre .t { color:var(--muted); } pre b { color:var(--hd); font-weight:600; }
 
+.note { margin:0; padding:0 16px 14px; font-size:11.5px; color:var(--muted); line-height:1.6; }
+.note code { font-family:var(--fm); font-size:11px; background:var(--code); padding:1px 5px; border-radius:4px; }
 .foot { font-size:11.5px; color:var(--muted); line-height:1.6; margin:16px 2px 0; }
 .foot code { font-family:var(--fm); font-size:11px; background:var(--code); padding:1px 5px; border-radius:4px; }
 pre .err { color:var(--crit); }

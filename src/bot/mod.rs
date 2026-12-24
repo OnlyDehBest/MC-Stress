@@ -14,6 +14,7 @@ use tokio::time::{interval, Instant, MissedTickBehavior};
 use crate::behaviour::Behaviour;
 use crate::entities::EntityStore;
 use crate::model::BotModel;
+use crate::modules::{Modules, RosterGuard, Timer};
 use crate::physics::Body;
 use crate::protocol::{write_string, write_varint, Connection, Frame};
 use crate::stats::CountGuard;
@@ -26,6 +27,7 @@ const JOIN_TIMEOUT: Duration = Duration::from_secs(60);
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(50);
 const PROBE_POLL: Duration = Duration::from_millis(50);
+const REJOIN_MILLIS: std::ops::Range<u64> = 3000..6000;
 
 #[derive(Clone)]
 pub struct BotConfig {
@@ -37,7 +39,10 @@ pub struct BotConfig {
     pub spread_seconds: f64,
     pub model: BotModel,
     pub chat_message: Option<String>,
-    pub command: Option<String>,
+    pub commands: Vec<String>,
+    pub modules: Modules,
+    pub attack_interval: Duration,
+    pub mine_interval: Duration,
     pub swing: bool,
     pub mine: bool,
     pub attack: bool,
@@ -46,6 +51,7 @@ pub struct BotConfig {
 }
 
 pub enum Ending {
+    Left,
     Kicked(String),
     Failed(String),
 }
@@ -61,6 +67,26 @@ enum Phase {
     Login,
     Configuration,
     Play,
+}
+
+struct Timers {
+    action: Timer,
+    attack: Timer,
+    mine: Timer,
+    build: Timer,
+    throw: Timer,
+}
+
+impl Timers {
+    fn new(config: &BotConfig) -> Self {
+        Timers {
+            action: Timer::new(config.action_interval),
+            attack: Timer::new(config.attack_interval),
+            mine: Timer::new(config.mine_interval),
+            build: Timer::new(Duration::from_millis(config.modules.build_interval_ms)),
+            throw: Timer::new(Duration::from_millis(config.modules.throw_interval_ms)),
+        }
+    }
 }
 
 struct Dig {
@@ -85,6 +111,7 @@ struct Player {
     sent_on_ground: bool,
     ticks_since_position: u32,
     pending_teleports: Vec<Teleport>,
+    flying: bool,
 }
 
 struct Teleport {
@@ -104,8 +131,13 @@ struct Session {
     world: World,
     entities: EntityStore,
     behaviour: Behaviour,
-    action_ticks: u32,
-    action_countdown: u32,
+    timers: Timers,
+    username: String,
+    command_index: usize,
+    placed: Option<(i32, i32, i32)>,
+    roster: Option<RosterGuard>,
+    leave_at: Option<Instant>,
+    last_server_tick: Option<Instant>,
     sequence: i32,
     dig: Option<Dig>,
     connected: Option<CountGuard>,
@@ -113,13 +145,21 @@ struct Session {
 }
 
 pub async fn run_bot(config: Arc<BotConfig>, id: u64, username: String, swarm: Arc<BotSwarm>) {
-    let ending = match Session::open(config, id, swarm.clone()).await {
-        Ok(mut session) => session.run(&username).await,
-        Err(ending) => ending,
-    };
-    swarm.stats.tps.release(id);
-    swarm.stats.mspt.release(id);
-    swarm.report(&username, ending);
+    loop {
+        let ending = match Session::open(config.clone(), id, swarm.clone()).await {
+            Ok(mut session) => session.run(&username).await,
+            Err(ending) => ending,
+        };
+        swarm.stats.tps.release(id);
+        swarm.stats.mspt.release(id);
+        if !matches!(ending, Ending::Left) {
+            swarm.report(&username, ending);
+            return;
+        }
+        swarm.stats.rejoins.fetch_add(1, Ordering::Relaxed);
+        let pause = rand::thread_rng().gen_range(REJOIN_MILLIS);
+        tokio::time::sleep(Duration::from_millis(pause)).await;
+    }
 }
 
 pub async fn probe_join(config: Arc<BotConfig>, username: &str) -> Option<String> {
@@ -133,7 +173,7 @@ pub async fn probe_join(config: Arc<BotConfig>, username: &str) -> Option<String
     tokio::select! {
         ending = session.run(username) => match ending {
             Ending::Kicked(reason) => Some(reason),
-            Ending::Failed(_) => None,
+            Ending::Failed(_) | Ending::Left => None,
         },
         () = joined => None,
     }
@@ -146,7 +186,6 @@ impl Session {
             .map_err(|_| Ending::Failed("connect timeout".into()))??;
         let profile = config.model.profile();
         let behaviour = Behaviour::new(&profile, config.spread_seconds);
-        let action_ticks = (config.action_interval.as_millis() / TICK.as_millis()).max(1) as u32;
         Ok(Session {
             id,
             connection: Connection::new(stream),
@@ -155,8 +194,13 @@ impl Session {
             world: World::new(BlockTable::for_spec(config.spec)),
             entities: EntityStore::default(),
             behaviour,
-            action_ticks,
-            action_countdown: rand::thread_rng().gen_range(0..action_ticks) + 40,
+            timers: Timers::new(&config),
+            username: String::new(),
+            command_index: id as usize,
+            placed: None,
+            roster: None,
+            leave_at: None,
+            last_server_tick: None,
             sequence: 0,
             dig: None,
             compression_threshold: None,
@@ -175,6 +219,7 @@ impl Session {
     }
 
     async fn drive(&mut self, username: &str) -> Result<std::convert::Infallible, Ending> {
+        self.username = username.to_string();
         self.greet(username);
         self.connection.flush().await?;
         let started = Instant::now();
@@ -196,6 +241,9 @@ impl Session {
                     }
                     if self.connected.is_none() && started.elapsed() > JOIN_TIMEOUT {
                         return Err(Ending::Failed("join timeout".into()));
+                    }
+                    if self.leave_at.is_some_and(|at| Instant::now() >= at) {
+                        return Err(Ending::Left);
                     }
                     if self.phase == Phase::Play {
                         self.tick();

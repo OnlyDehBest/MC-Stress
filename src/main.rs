@@ -6,6 +6,7 @@ mod browser;
 mod entities;
 mod limits;
 mod model;
+mod modules;
 mod pathfind;
 mod physics;
 mod protocol;

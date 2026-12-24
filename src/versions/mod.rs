@@ -104,6 +104,11 @@ mod tests {
             assert!(spec.play_in.chunk >= 0, "{}", spec.name);
             assert!(spec.play_in.keep_alive >= 0, "{}", spec.name);
             assert!(spec.play_out.chunk_batch_received >= 0, "{}", spec.name);
+            assert!(spec.play_in.abilities >= 0, "{}", spec.name);
+            assert!(spec.play_in.entity_status >= 0, "{}", spec.name);
+            assert!(spec.play_out.abilities >= 0, "{}", spec.name);
+            assert!(spec.play_out.held_item >= 0, "{}", spec.name);
+            assert!(spec.play_out.block_place >= 0, "{}", spec.name);
             assert!(!spec.blocks.is_empty(), "{}", spec.name);
             let has_tick_times = spec.protocol >= 766;
             assert_eq!(

@@ -14,6 +14,9 @@ const WATER_GRAVITY: f64 = 0.005;
 const WATER_SPEED: f64 = 0.5;
 const CLIMB_OUT_VELOCITY: f64 = 0.3;
 const EPSILON: f64 = 1.0e-6;
+const CLIMB_SPEED: f64 = 0.375;
+const UNLOADED_DESCENT: f64 = 0.1;
+const FLIGHT_SUBSTEPS: u32 = 2;
 
 #[derive(Clone, Copy, Default)]
 pub struct Body {
@@ -22,6 +25,7 @@ pub struct Body {
     pub z: f64,
     pub velocity_y: f64,
     pub on_ground: bool,
+    pub has_seen_terrain: bool,
 }
 
 #[derive(PartialEq, Eq, Debug)]
@@ -73,8 +77,12 @@ fn landing(world: &World, x: f64, from: f64, to: f64, z: f64) -> Option<f64> {
 impl Body {
     pub fn tick(&mut self, world: &World, step_x: f64, step_z: f64) -> Outcome {
         if !world.is_loaded(self.x.floor() as i32, self.z.floor() as i32) {
+            if self.has_seen_terrain && !self.on_ground && self.y > f64::from(world.min_y()) {
+                self.y -= UNLOADED_DESCENT;
+            }
             return Outcome::Moved;
         }
+        self.has_seen_terrain = true;
         let swimming = self.is_swimming(world);
         let speed = if swimming { WATER_SPEED } else { 1.0 };
         self.fall(world, swimming);
@@ -93,6 +101,36 @@ impl Body {
         } else {
             Outcome::Moved
         }
+    }
+
+    pub fn fly(&mut self, world: &World, step_x: f64, step_z: f64, altitude: f64) -> Outcome {
+        if !world.is_loaded(self.x.floor() as i32, self.z.floor() as i32) {
+            return Outcome::Moved;
+        }
+        self.velocity_y = 0.0;
+        self.on_ground = false;
+        if self.y < altitude {
+            let target = (self.y + CLIMB_SPEED).min(altitude);
+            if obstacle(world, self.x, target, self.z).is_none() {
+                self.y = target;
+            }
+        }
+        let part = f64::from(FLIGHT_SUBSTEPS);
+        for _ in 0..FLIGHT_SUBSTEPS {
+            let (x, z) = (self.x + step_x / part, self.z + step_z / part);
+            if !covered(world, x, z) {
+                return Outcome::Blocked;
+            }
+            if obstacle(world, x, self.y, z).is_none() {
+                (self.x, self.z) = (x, z);
+            } else if obstacle(world, self.x, self.y + CLIMB_SPEED, self.z).is_none() {
+                self.y += CLIMB_SPEED;
+                return Outcome::Moved;
+            } else {
+                return Outcome::Blocked;
+            }
+        }
+        Outcome::Moved
     }
 
     pub fn is_swimming(&self, world: &World) -> bool {
@@ -295,6 +333,42 @@ mod tests {
         assert_eq!(player.tick(&world, 0.2, 0.0), Outcome::Blocked);
         assert_eq!(player.x, 15.6);
         assert_eq!(player.tick(&world, -0.2, 0.0), Outcome::Moved);
+    }
+
+    #[test]
+    fn flying_climbs_to_altitude_and_crosses_walls() {
+        let mut world = World::flat(63, 1);
+        for y in 64..70 {
+            world.set_block(4, y, 0, 1);
+        }
+        let mut player = body(0.5, 64.0, 0.5);
+        for _ in 0..30 {
+            player.fly(&world, 0.5, 0.0, 68.0);
+        }
+        assert!(player.x > 6.0, "{}", player.x);
+        assert!(player.y >= 70.0, "{}", player.y);
+    }
+
+    #[test]
+    fn flying_waits_for_missing_chunks() {
+        let world = World::flat(63, 0);
+        let mut player = body(14.0, 90.0, 8.0);
+        for _ in 0..10 {
+            player.fly(&world, 1.0, 0.0, 90.0);
+        }
+        assert!(player.x <= 15.7, "{}", player.x);
+        assert_eq!(player.fly(&world, 1.0, 0.0, 90.0), Outcome::Blocked);
+    }
+
+    #[test]
+    fn an_airborne_bot_sinks_slowly_while_its_chunk_is_missing() {
+        let world = World::flat(63, 0);
+        let mut player = body(8.0, 200.0, 8.0);
+        player.tick(&world, 0.0, 0.0);
+        player.x = 100.0;
+        let before = player.y;
+        player.tick(&world, 0.0, 0.0);
+        assert!((before - player.y - 0.1).abs() < 1.0e-9);
     }
 
     #[test]

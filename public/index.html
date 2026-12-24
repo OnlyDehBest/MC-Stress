@@ -58,7 +58,7 @@
             </select>
           </div>
           <div class="fld"><label>Chat message</label><input id="chatMessage" placeholder="(off)" style="width:150px"></div>
-          <div class="fld"><label>Command</label><input id="command" placeholder="e.g. spawn" style="width:130px"></div>
+          <div class="fld"><label>Command</label><input id="command" placeholder="spawn; home; shop" style="width:160px"></div>
           <div class="fld"><label>Swing</label>
             <select id="swing" style="width:76px;font-family:var(--fs)"><option value="off" selected>off</option><option value="on">on</option></select>
           </div>
@@ -72,7 +72,33 @@
             <select id="interact" style="width:76px;font-family:var(--fs)"><option value="off" selected>off</option><option value="on">on</option></select>
           </div>
           <div class="fld"><label>Actions every s</label><input id="actionSeconds" type="number" value="5"></div>
+          <div class="fld"><label>Attack every s</label><input id="attackSeconds" type="number" step="0.25" placeholder="same" style="width:100px"></div>
+          <div class="fld"><label>Mine every s</label><input id="mineSeconds" type="number" step="0.25" placeholder="same" style="width:100px"></div>
         </div>
+      </div>
+
+      <div class="panel">
+        <div class="ph">
+          <h2><svg class="ico" viewBox="0 0 24 24"><path d="M13 3L5 14h6l-1 7 8-11h-6z"/></svg>Stress modules</h2>
+          <span class="rt" id="opState"></span>
+        </div>
+        <div class="bar">
+          <div class="fld"><label>Join/quit every s</label><input id="churnSeconds" type="number" min="0" value="0" style="width:110px"></div>
+          <div class="fld"><label>Teleport every s</label><input id="teleportSeconds" type="number" min="0" value="0" style="width:110px"></div>
+          <div class="fld"><label>Teleport range</label><input id="teleportRange" type="number" min="0" value="3000" style="width:100px"></div>
+          <div class="fld"><label>Flight</label>
+            <select id="flight" style="width:76px;font-family:var(--fs)"><option value="off" selected>off</option><option value="on">on</option></select>
+          </div>
+          <div class="fld"><label>Build</label>
+            <select id="build" style="width:76px;font-family:var(--fs)"><option value="off" selected>off</option><option value="on">on</option></select>
+          </div>
+          <div class="fld"><label>Build every s</label><input id="buildSeconds" type="number" min="0" value="1.5" step="0.25" style="width:100px"></div>
+          <div class="fld"><label>Throw</label>
+            <select id="throw" style="width:110px;font-family:var(--fs)"><option value="off" selected>off</option><option value="snowball">snowballs</option><option value="egg">eggs</option></select>
+          </div>
+          <div class="fld"><label>Throw every s</label><input id="throwSeconds" type="number" min="0" value="1" step="0.25" style="width:100px"></div>
+        </div>
+        <p class="note">Modules stack on any bot model; 0 or off disables them. Teleport, flight, build and throw need <code>op Bot_1</code>. They generate terrain and change the world: use a test copy.</p>
       </div>
 
       <div class="kpis">
@@ -105,7 +131,7 @@
       </div>
     </div>
 
-    <p class="foot">The server must run with <code>online-mode=false</code> and, for fast ramps, <code>connection-throttle: -1</code> in <code>bukkit.yml</code>. TPS is measured from the server's own time updates. MSPT comes from the tick-time samples that 1.20.5+ servers (not Folia) send to operators only: run <code>op Bot_1</code> once it has joined. In offline mode anyone can join with that name, so <code>deop</code> it after the test.</p>
+    <p class="foot">The server must run with <code>online-mode=false</code> and, for fast ramps, <code>connection-throttle: -1</code> in <code>bukkit.yml</code> (<code>paper-global.yml</code> on 26.4+). TPS is measured from the server's own time updates. MSPT comes from the tick-time samples that 1.20.5+ servers (not Folia) send to operators only: run <code>op Bot_1</code> once it has joined. In offline mode anyone can join with that name, so <code>deop</code> it after the test.</p>
   </div>
   <script src="/app.js"></script>
 </body>

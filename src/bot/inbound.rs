@@ -1,6 +1,9 @@
 use std::io;
 use std::sync::atomic::Ordering;
 
+use tokio::time::Instant;
+
+use crate::modules::LEADER;
 use crate::protocol::{
     read_text_component, with_body, write_string, write_varint, Frame, PayloadReader,
 };
@@ -19,6 +22,10 @@ const LOGIN_PLUGIN_RESPONSE: i32 = 0x02;
 const LOGIN_ACKNOWLEDGED: i32 = 0x03;
 const LOGIN_COOKIE_RESPONSE: i32 = 0x04;
 const COMPRESSION_OPTION: u8 = 0x02;
+const ABILITY_FLYING: u8 = 0x02;
+const ABILITY_MAY_FLY: u8 = 0x04;
+const OPERATOR_STATUS: std::ops::RangeInclusive<u8> = 24..=28;
+const GAME_MASTER_STATUS: u8 = 26;
 const CHUNKS_PER_TICK: f32 = 25.0;
 
 const TICK_WORK_SAMPLE: i32 = 1;
@@ -151,9 +158,11 @@ impl Session {
                 ids.unload_chunk,
                 ids.block_change,
                 ids.section_blocks,
+                ids.abilities,
             ]
             .contains(&id);
-        if !handled {
+        let own_status = id == ids.entity_status && self.id == LEADER;
+        if !handled && !own_status {
             return Ok(());
         }
 
@@ -167,8 +176,21 @@ impl Session {
                 self.player.entity_id = reader.read_i32()?;
                 self.connected
                     .get_or_insert_with(|| CountGuard::enter(&self.swarm, |s| &s.connected));
+                if self.leave_at.is_none() {
+                    self.leave_at = self
+                        .config
+                        .modules
+                        .session_length(self.id)
+                        .map(|length| Instant::now() + length);
+                }
             } else if id == ids.respawn {
                 self.leave_world();
+            } else if id == ids.abilities {
+                self.apply_abilities(reader.read_u8()?);
+            } else if id == ids.entity_status {
+                if reader.read_i32()? == self.player.entity_id {
+                    self.apply_status(reader.read_u8()?);
+                }
             } else if id == ids.position {
                 self.synchronize_position(&mut reader)?;
             } else if id == ids.health {
@@ -176,6 +198,7 @@ impl Session {
                     self.connection.send(out.client_command, &[0]);
                 }
             } else if id == ids.time {
+                self.last_server_tick = Some(Instant::now());
                 self.swarm.stats.tps.report(self.id, reader.read_i64()?);
             } else if id == ids.debug_sample {
                 self.record_tick_time(&mut reader)?;
@@ -226,6 +249,35 @@ impl Session {
         self.player.sprinting = false;
         self.player.input = 0;
         self.player.pending_teleports.clear();
+        self.player.flying = false;
+        self.player.body.has_seen_terrain = false;
+        self.last_server_tick = None;
+        self.placed = None;
+    }
+
+    fn apply_abilities(&mut self, flags: u8) {
+        let may_fly = flags & ABILITY_MAY_FLY != 0;
+        if may_fly && self.config.modules.flight {
+            self.player.flying = true;
+            self.connection
+                .send(self.config.spec.play_out.abilities, &[ABILITY_FLYING]);
+        } else if !may_fly {
+            self.player.flying = false;
+        }
+    }
+
+    fn apply_status(&mut self, status: u8) {
+        if !OPERATOR_STATUS.contains(&status) {
+            return;
+        }
+        let operator = status >= GAME_MASTER_STATUS;
+        if self.swarm.conductor.set_operator(operator) && self.config.modules.needs_operator() {
+            self.swarm.log(if operator {
+                format!("{} is operator: modules active.", self.username)
+            } else {
+                format!("{} lost operator rights: modules paused.", self.username)
+            });
+        }
     }
 
     fn apply_section_blocks(&mut self, reader: &mut PayloadReader) -> io::Result<()> {

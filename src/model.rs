@@ -1,5 +1,6 @@
 pub const WALK_PER_TICK: f64 = 4.317 / 20.0;
 pub const SPRINT_PER_TICK: f64 = 5.612 / 20.0;
+pub const FLY_PER_TICK: f64 = 1.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Travel {

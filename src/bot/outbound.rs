@@ -1,6 +1,8 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::behaviour::Intent;
+use crate::modules::{flight_altitude, RosterGuard, Throwable, BLOCK_SLOT, LEADER, THROW_SLOT};
+use crate::physics::HALF_WIDTH;
 use crate::protocol::{write_string, write_varint};
 use crate::stats::CountGuard;
 
@@ -12,9 +14,21 @@ const DIG_STOP_TICKS: u32 = 30;
 const SUBSCRIBE_EVERY_TICKS: u32 = 100;
 const DIG_GIVE_UP_TICKS: u32 = 200;
 const MAX_CHAT: usize = 256;
-const LOADED_FALLBACK_TICKS: u32 = 60;
+const LOADED_FALLBACK_TICKS: u32 = 600;
 const SETTLE_TICKS: u32 = 3;
 const TOP_FACE: u8 = 1;
+const THROW_PITCH: f32 = -20.0;
+const STALL_AFTER: Duration = Duration::from_secs(3);
+const PLACE_OFFSETS: [(i32, i32); 8] = [
+    (1, 0),
+    (-1, 0),
+    (0, 1),
+    (0, -1),
+    (2, 0),
+    (-2, 0),
+    (0, 2),
+    (0, -2),
+];
 
 impl Session {
     pub(super) fn tick(&mut self) {
@@ -29,16 +43,11 @@ impl Session {
         self.announce_loaded();
         self.subscribe_tick_times();
 
-        let intent = if self.dig.is_some() {
-            Intent::default()
-        } else {
-            self.behaviour.intent(&self.world, &self.player.body)
-        };
-        let outcome = self
-            .player
-            .body
-            .tick(&self.world, intent.step_x, intent.step_z);
-        self.behaviour.feedback(outcome);
+        let responsive = self
+            .last_server_tick
+            .is_none_or(|at| at.elapsed() < STALL_AFTER);
+        self.enlist(responsive);
+        let intent = self.advance();
 
         let walking = intent.step_x != 0.0 || intent.step_z != 0.0;
         if walking {
@@ -51,11 +60,56 @@ impl Session {
         }
 
         self.update_input(walking, intent.sprint && walking);
-        self.act();
+        if responsive {
+            self.act();
+        }
         self.send_movement();
 
         self.connection
             .send(self.config.spec.play_out.tick_end, &[]);
+    }
+
+    fn advance(&mut self) -> Intent {
+        if self.player.flying {
+            let intent = self.behaviour.cruise();
+            let outcome =
+                self.player
+                    .body
+                    .fly(&self.world, intent.step_x, intent.step_z, flight_altitude());
+            self.behaviour.cruise_feedback(outcome);
+            return intent;
+        }
+        let intent = if self.dig.is_some() {
+            Intent::default()
+        } else {
+            self.behaviour.intent(&self.world, &self.player.body)
+        };
+        let outcome = self
+            .player
+            .body
+            .tick(&self.world, intent.step_x, intent.step_z);
+        self.behaviour.feedback(outcome);
+        intent
+    }
+
+    fn enlist(&mut self, responsive: bool) {
+        if self.roster.is_none() {
+            self.roster = Some(RosterGuard::enter(
+                &self.swarm,
+                self.id,
+                &self.username,
+                &self.config.modules,
+            ));
+        }
+        if self.id == LEADER && responsive {
+            let commands = self
+                .swarm
+                .conductor
+                .next_commands(&self.config.modules, std::time::Instant::now());
+            for command in commands {
+                self.send_command(&command);
+            }
+        }
     }
 
     fn ready_to_move(&self) -> bool {
@@ -184,30 +238,94 @@ impl Session {
 
     fn act(&mut self) {
         self.continue_digging();
-        self.action_countdown = self.action_countdown.saturating_sub(1);
-        if self.action_countdown > 0 {
-            return;
+        if self.timers.action.due() {
+            if self.config.swing {
+                self.swing();
+            }
+            self.send_next_command();
+            if let Some(message) = self.config.chat_message.clone() {
+                self.send_chat(&message);
+            }
+            if self.config.interact {
+                self.use_item();
+            }
         }
-        self.action_countdown = self.action_ticks;
-
-        if self.config.swing {
-            self.swing();
-        }
-        if let Some(command) = self.config.command.clone() {
-            self.send_command(&command);
-        }
-        if let Some(message) = self.config.chat_message.clone() {
-            self.send_chat(&message);
-        }
-        if self.config.attack {
+        if self.timers.attack.due() && self.config.attack {
             self.attack_nearest();
         }
-        if self.config.mine && self.dig.is_none() {
+        if self.timers.mine.due() && self.config.mine && self.dig.is_none() {
             self.start_digging();
         }
-        if self.config.interact {
-            self.use_item();
+        if self.timers.build.due() && self.config.modules.build {
+            self.build();
         }
+        if self.timers.throw.due() && self.config.modules.throw != Throwable::Off {
+            self.throw();
+        }
+    }
+
+    fn send_next_command(&mut self) {
+        let config = self.config.clone();
+        if config.commands.is_empty() {
+            return;
+        }
+        let command = &config.commands[self.command_index % config.commands.len()];
+        self.command_index = self.command_index.wrapping_add(1);
+        self.send_command(command);
+    }
+
+    fn build(&mut self) {
+        if self.dig.is_some() {
+            return;
+        }
+        if let Some(target) = self.placed.take() {
+            if self.world.height(target.0, target.1, target.2) > 0.0 {
+                self.dig_block(target, TOP_FACE);
+                return;
+            }
+        }
+        let body = self.player.body;
+        let (x, y, z) = (
+            body.x.floor() as i32,
+            body.y.floor() as i32,
+            body.z.floor() as i32,
+        );
+        let clear_of_self = |cell: i32, center: f64| {
+            f64::from(cell + 1) <= center - HALF_WIDTH || f64::from(cell) >= center + HALF_WIDTH
+        };
+        let free = PLACE_OFFSETS
+            .iter()
+            .map(|(dx, dz)| (x + dx, y, z + dz))
+            .find(|&(bx, by, bz)| {
+                (clear_of_self(bx, body.x) || clear_of_self(bz, body.z))
+                    && self.world.height(bx, by, bz) <= 0.0
+                    && !self.world.is_liquid(bx, by, bz)
+                    && self.world.height(bx, by - 1, bz) >= 1.0
+            });
+        let Some(target) = free else {
+            return;
+        };
+        self.select_slot(BLOCK_SLOT);
+        self.sequence += 1;
+        let support = (target.0, target.1 - 1, target.2);
+        let packet = place_packet(self.config.spec.protocol, support, self.sequence);
+        self.connection
+            .send(self.config.spec.play_out.block_place, &packet);
+        self.swing();
+        self.placed = Some(target);
+    }
+
+    fn throw(&mut self) {
+        self.select_slot(THROW_SLOT);
+        self.player.pitch = THROW_PITCH;
+        self.use_item();
+    }
+
+    fn select_slot(&mut self, slot: u8) {
+        self.connection.send(
+            self.config.spec.play_out.held_item,
+            &i16::from(slot).to_be_bytes(),
+        );
     }
 
     fn swing(&mut self) {
@@ -286,9 +404,12 @@ impl Session {
                 })
                 .find(|((bx, by, bz), _)| self.world.height(*bx, *by, *bz) > 0.0)
         });
-        let Some((target, face)) = target else {
-            return;
-        };
+        if let Some((target, face)) = target {
+            self.dig_block(target, face);
+        }
+    }
+
+    fn dig_block(&mut self, target: (i32, i32, i32), face: u8) {
         self.send_dig(0, target, face);
         self.swing();
         self.dig = Some(Dig {
@@ -316,13 +437,10 @@ impl Session {
         }
     }
 
-    fn send_dig(&mut self, status: u8, (x, y, z): (i32, i32, i32), face: u8) {
+    fn send_dig(&mut self, status: u8, target: (i32, i32, i32), face: u8) {
         self.sequence += 1;
-        let packed = ((i64::from(x) & 0x3FF_FFFF) << 38)
-            | ((i64::from(z) & 0x3FF_FFFF) << 12)
-            | (i64::from(y) & 0xFFF);
         let mut body = vec![status];
-        body.extend_from_slice(&packed.to_be_bytes());
+        body.extend_from_slice(&pack_position(target).to_be_bytes());
         body.push(face);
         write_varint(&mut body, self.sequence);
         self.connection
@@ -365,6 +483,27 @@ impl Session {
     }
 }
 
+fn pack_position((x, y, z): (i32, i32, i32)) -> i64 {
+    ((i64::from(x) & 0x3FF_FFFF) << 38)
+        | ((i64::from(z) & 0x3FF_FFFF) << 12)
+        | (i64::from(y) & 0xFFF)
+}
+
+fn place_packet(protocol: i32, support: (i32, i32, i32), sequence: i32) -> Vec<u8> {
+    let mut body = vec![0];
+    body.extend_from_slice(&pack_position(support).to_be_bytes());
+    write_varint(&mut body, i32::from(TOP_FACE));
+    for cursor in [0.5f32, 1.0, 0.5] {
+        body.extend_from_slice(&cursor.to_be_bytes());
+    }
+    body.push(0);
+    if protocol >= 768 {
+        body.push(0);
+    }
+    write_varint(&mut body, sequence);
+    body
+}
+
 fn position_bytes((x, y, z): (f64, f64, f64)) -> Vec<u8> {
     let mut body = Vec::with_capacity(33);
     for value in [x, y, z] {
@@ -384,4 +523,18 @@ fn timestamp() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placing_gained_a_world_border_flag_in_1_21_2() {
+        let old = place_packet(767, (1, 64, -1), 7);
+        let new = place_packet(768, (1, 64, -1), 7);
+        assert_eq!(old.len() + 1, new.len());
+        assert_eq!(old.len(), 1 + 8 + 1 + 12 + 1 + 1);
+        assert_eq!(&old[1..9], &pack_position((1, 64, -1)).to_be_bytes());
+    }
 }

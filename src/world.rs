@@ -253,6 +253,13 @@ impl World {
         self.chunks.clear();
     }
 
+    pub fn min_y(&self) -> i32 {
+        self.chunks
+            .values()
+            .next()
+            .map_or(-64, |column| column.min_y)
+    }
+
     pub fn is_loaded(&self, x: i32, z: i32) -> bool {
         self.chunks.contains_key(&(x >> 4, z >> 4))
     }

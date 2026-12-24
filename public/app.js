@@ -22,7 +22,11 @@ function appendLog(line, kind) {
 }
 
 function renderStats(s) {
-  $('k-bots').innerHTML = `${s.alive ?? 0}<small> / ${s.target ?? 0}</small>`;
+  const rejoins = s.rejoins ? ` · ↻${s.rejoins}` : '';
+  $('k-bots').innerHTML = `${s.alive ?? 0}<small> / ${s.target ?? 0}${rejoins}</small>`;
+  const op = $('opState');
+  op.textContent = s.operator == null ? '' : s.operator ? 'operator ok' : 'waiting for op';
+  op.className = 'rt ' + (s.operator === false ? 'med' : '');
   const moving = $('k-moving');
   moving.textContent = s.moving ?? 0;
   moving.className = 'sv ' + ((s.moving ?? 0) > 0 ? 'med' : 'ok');
@@ -146,6 +150,23 @@ function connect() {
 }
 connect();
 
+function millis(id) {
+  return Math.round((Number($(id).value) || 0) * 1000);
+}
+
+function readModules() {
+  return {
+    churnSeconds: Math.max(0, Math.round(Number($('churnSeconds').value) || 0)),
+    teleportSeconds: Math.max(0, Math.round(Number($('teleportSeconds').value) || 0)),
+    teleportRange: Math.max(100, Math.round(Number($('teleportRange').value) || 3000)),
+    flight: $('flight').value === 'on',
+    build: $('build').value === 'on',
+    buildIntervalMs: millis('buildSeconds') || 1500,
+    throw: $('throw').value,
+    throwIntervalMs: millis('throwSeconds') || 1000,
+  };
+}
+
 function readConfig() {
   const config = {
     host: $('host').value.trim(),
@@ -157,7 +178,10 @@ function readConfig() {
     viewDistance: Number($('viewDistance').value),
     spreadSeconds: Number($('spreadSeconds').value),
     mode: $('mode').value,
-    actionIntervalMs: Math.max(500, (Number($('actionSeconds').value) || 5) * 1000),
+    actionIntervalMs: Math.max(500, millis('actionSeconds') || 5000),
+    attackIntervalMs: millis('attackSeconds'),
+    mineIntervalMs: millis('mineSeconds'),
+    modules: readModules(),
   };
   if ($('protocolMode').value === 'manual') {
     const protocol = $('protocol').value.trim();

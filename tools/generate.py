@@ -27,6 +27,8 @@ MOJANG = {
     "entity_destroy": "remove_entities", "teleport_confirm": "accept_teleportation", "chat_message": "chat",
     "flying": "move_player_status_only", "block_dig": "player_action", "entity_action": "player_command",
     "arm_animation": "swing|punch", "tick_end": "client_tick_end", "use_entity": "interact",
+    "abilities": "player_abilities", "entity_status": "entity_event", "held_item_slot": "set_carried_item",
+    "block_place": "use_item_on",
 }
 
 MOJANG_PLAY_OUT = {"position": "move_player_pos", "position_look": "move_player_pos_rot", "look": "move_player_rot"}
@@ -81,6 +83,8 @@ PACKETS = {
         ("entity_sync", "sync_entity_position"),
         ("entity_destroy", "entity_destroy"),
         ("debug_sample", "debug_sample"),
+        ("abilities", "abilities"),
+        ("entity_status", "entity_status"),
     ],
     ("play", "toServer", "play_out"): [
         ("confirm_teleport", "teleport_confirm"),
@@ -107,6 +111,9 @@ PACKETS = {
         ("use_entity", "use_entity"),
         ("attack", "attack"),
         ("use_item", "use_item"),
+        ("abilities", "abilities"),
+        ("held_item", "held_item_slot"),
+        ("block_place", "block_place"),
     ],
 }
 

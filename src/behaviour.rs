@@ -3,11 +3,12 @@ use std::f64::consts::{PI, TAU};
 
 use rand::Rng;
 
-use crate::model::{MovementProfile, Travel, SPRINT_PER_TICK, WALK_PER_TICK};
+use crate::model::{MovementProfile, Travel, FLY_PER_TICK, SPRINT_PER_TICK, WALK_PER_TICK};
 use crate::pathfind::{find_path, standable, Pos};
 use crate::physics::{Body, Outcome};
 use crate::world::World;
 
+const CRUISE_PATIENCE: u32 = 60;
 const PATH_BUDGET: usize = 1200;
 const STUCK_TICKS: u32 = 40;
 const LOOK_AHEAD: f64 = 0.8;
@@ -30,6 +31,8 @@ pub struct Behaviour {
     pause_ticks: u32,
     jitter_ticks: u32,
     swimming: bool,
+    cruise_ticks: u32,
+    blocked_ticks: u32,
 }
 
 impl Behaviour {
@@ -46,7 +49,35 @@ impl Behaviour {
             pause_ticks: rng.gen_range(0..20),
             jitter_ticks: 0,
             swimming: false,
+            cruise_ticks: 0,
+            blocked_ticks: 0,
         }
+    }
+
+    pub fn cruise(&mut self) -> Intent {
+        if self.cruise_ticks == 0 {
+            self.turn();
+        }
+        self.cruise_ticks -= 1;
+        self.along_heading(FLY_PER_TICK, false)
+    }
+
+    pub fn cruise_feedback(&mut self, outcome: Outcome) {
+        if outcome == Outcome::Moved {
+            self.blocked_ticks = 0;
+            return;
+        }
+        self.blocked_ticks += 1;
+        if self.blocked_ticks > CRUISE_PATIENCE {
+            self.turn();
+        }
+    }
+
+    fn turn(&mut self) {
+        let mut rng = rand::thread_rng();
+        self.heading = rng.gen_range(0.0..TAU);
+        self.cruise_ticks = rng.gen_range(200..600);
+        self.blocked_ticks = 0;
     }
 
     pub fn reset_path(&mut self) {
