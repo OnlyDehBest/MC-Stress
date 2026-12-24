@@ -48,6 +48,7 @@ impl Session {
             .is_none_or(|at| at.elapsed() < STALL_AFTER);
         self.enlist(responsive);
         let intent = self.advance();
+        self.report_ground();
 
         let walking = intent.step_x != 0.0 || intent.step_z != 0.0;
         if walking {
@@ -67,6 +68,16 @@ impl Session {
 
         self.connection
             .send(self.config.spec.play_out.tick_end, &[]);
+    }
+
+    fn report_ground(&mut self) {
+        if self.player.grounded || self.player.flying || !self.player.body.grounded(&self.world) {
+            return;
+        }
+        self.player.grounded = true;
+        self.swarm
+            .conductor
+            .set_grounded(self.id, true, std::time::Instant::now());
     }
 
     fn advance(&mut self) -> Intent {

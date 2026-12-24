@@ -75,6 +75,11 @@ fn landing(world: &World, x: f64, from: f64, to: f64, z: f64) -> Option<f64> {
 }
 
 impl Body {
+    pub fn grounded(&self, world: &World) -> bool {
+        world.is_loaded(self.x.floor() as i32, self.z.floor() as i32)
+            && (self.on_ground || self.is_swimming(world))
+    }
+
     pub fn tick(&mut self, world: &World, step_x: f64, step_z: f64) -> Outcome {
         if !world.is_loaded(self.x.floor() as i32, self.z.floor() as i32) {
             if self.has_seen_terrain && !self.on_ground && self.y > f64::from(world.min_y()) {

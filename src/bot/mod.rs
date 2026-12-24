@@ -109,6 +109,7 @@ struct Player {
     sent_position: (f64, f64, f64),
     sent_look: (f32, f32),
     sent_on_ground: bool,
+    grounded: bool,
     ticks_since_position: u32,
     pending_teleports: Vec<Teleport>,
     flying: bool,

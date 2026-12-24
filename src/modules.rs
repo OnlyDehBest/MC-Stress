@@ -12,11 +12,12 @@ pub const BLOCK_SLOT: u8 = 0;
 pub const THROW_SLOT: u8 = 1;
 const FLIGHT_ALTITUDE: i32 = 220;
 const DROP_ALTITUDE: i32 = 200;
-const PROTECTION_SECONDS: u32 = 30;
 const COMMANDS_PER_POLL: usize = 8;
 const REFILL_PERIOD: Duration = Duration::from_secs(20);
 const SETUP_DELAY: Duration = Duration::from_millis(1000);
 const REFILL_DELAY: Duration = Duration::from_millis(1500);
+const SYNC_GRACE: Duration = Duration::from_secs(1);
+const FOOTING: Duration = Duration::from_secs(2);
 const MIN_SESSION_SECONDS: u64 = 10;
 const MIN_TELEPORT_SECONDS: u64 = 5;
 const MIN_ACTION_MS: u64 = 250;
@@ -138,6 +139,8 @@ struct Member {
     setup_due: Option<Instant>,
     refill_due: Instant,
     teleport_due: Option<Instant>,
+    survival_due: Option<Instant>,
+    grounded_since: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -175,8 +178,16 @@ impl Conductor {
                 setup_due: Some(now + SETUP_DELAY),
                 refill_due: now + REFILL_DELAY,
                 teleport_due,
+                survival_due: None,
+                grounded_since: None,
             },
         );
+    }
+
+    pub fn set_grounded(&self, id: u64, grounded: bool, now: Instant) {
+        if let Some(member) = self.lock().members.get_mut(&id) {
+            member.grounded_since = grounded.then_some(now);
+        }
     }
 
     pub fn leave(&self, id: u64) {
@@ -226,13 +237,18 @@ impl Member {
     fn collect(&mut self, modules: &Modules, now: Instant, commands: &mut Vec<String>) {
         let name = &self.name;
         if self.setup_due.is_some_and(|due| due <= now) {
-            if modules.flight {
-                commands.push(format!("gamemode creative {name}"));
-            } else {
-                commands.push(protection(name));
-                commands.push(format!("gamemode survival {name}"));
+            commands.push(format!("gamemode creative {name}"));
+            if !modules.flight {
+                self.survival_due = Some(now + SYNC_GRACE);
             }
             self.setup_due = None;
+        }
+        let steady = self
+            .grounded_since
+            .is_some_and(|since| since + FOOTING <= now);
+        if steady && self.survival_due.is_some_and(|due| due <= now) {
+            commands.push(format!("gamemode survival {name}"));
+            self.survival_due = None;
         }
         if self.refill_due <= now {
             if modules.build {
@@ -254,17 +270,15 @@ impl Member {
             let altitude = if modules.flight {
                 FLIGHT_ALTITUDE
             } else {
-                commands.push(protection(name));
+                commands.push(format!("gamemode creative {name}"));
+                self.survival_due = Some(now + SYNC_GRACE);
+                self.grounded_since = None;
                 DROP_ALTITUDE
             };
             commands.push(format!("tp {name} {x} {altitude} {z}"));
             self.teleport_due = Some(now + Duration::from_secs(modules.teleport_seconds));
         }
     }
-}
-
-fn protection(name: &str) -> String {
-    format!("effect give {name} minecraft:resistance {PROTECTION_SECONDS} 4 true")
 }
 
 pub fn flight_altitude() -> f64 {
@@ -324,8 +338,7 @@ mod tests {
         assert_eq!(
             drain(&conductor, &modules, later(now, 5)),
             [
-                "effect give Bot_2 minecraft:resistance 30 4 true",
-                "gamemode survival Bot_2",
+                "gamemode creative Bot_2",
                 "item replace entity Bot_2 hotbar.0 with minecraft:dirt 64"
             ]
         );
@@ -338,18 +351,48 @@ mod tests {
             let conductor = Conductor::default();
             let modules = Modules {
                 flight,
-                teleport_seconds: 30,
+                teleport_seconds: 60,
                 teleport_range: 500,
                 ..Modules::default()
             };
             conductor.set_operator(true);
             conductor.join(2, "Bot_2", &modules, now);
-            let sent = drain(&conductor, &modules, later(now, 40));
+            let sent = drain(&conductor, &modules, later(now, 80));
             let jump = sent.iter().find(|c| c.starts_with("tp Bot_2 "));
             assert!(jump.is_some_and(|c| c.contains(altitude)), "{sent:?}");
-            assert_eq!(sent.iter().any(|c| c.starts_with("effect")), !flight);
-            assert!(drain(&conductor, &modules, later(now, 41)).is_empty());
+            assert!(drain(&conductor, &modules, later(now, 81)).is_empty());
         }
+    }
+
+    #[test]
+    fn a_walker_stays_in_creative_until_it_reports_the_ground() {
+        let (conductor, now) = (Conductor::default(), Instant::now());
+        let modules = Modules {
+            teleport_seconds: 600,
+            teleport_range: 500,
+            ..Modules::default()
+        };
+        conductor.set_operator(true);
+        conductor.join(2, "Bot_2", &modules, now);
+        assert_eq!(
+            drain(&conductor, &modules, later(now, 2)),
+            ["gamemode creative Bot_2"]
+        );
+        conductor.set_grounded(2, true, later(now, 3));
+        assert!(drain(&conductor, &modules, later(now, 4)).is_empty());
+        assert_eq!(
+            drain(&conductor, &modules, later(now, 5)),
+            ["gamemode survival Bot_2"]
+        );
+        let jump = drain(&conductor, &modules, later(now, 800));
+        assert_eq!(jump[0], "gamemode creative Bot_2");
+        assert!(jump[1].starts_with("tp Bot_2 "), "{jump:?}");
+        assert!(drain(&conductor, &modules, later(now, 900)).is_empty());
+        conductor.set_grounded(2, true, later(now, 900));
+        assert_eq!(
+            drain(&conductor, &modules, later(now, 902)),
+            ["gamemode survival Bot_2"]
+        );
     }
 
     #[test]

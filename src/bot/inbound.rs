@@ -251,6 +251,11 @@ impl Session {
         self.player.pending_teleports.clear();
         self.player.flying = false;
         self.player.body.has_seen_terrain = false;
+        if std::mem::replace(&mut self.player.grounded, false) {
+            self.swarm
+                .conductor
+                .set_grounded(self.id, false, std::time::Instant::now());
+        }
         self.last_server_tick = None;
         self.placed = None;
     }
@@ -360,6 +365,11 @@ impl Session {
         [player.body.x, player.body.y, player.body.z] = position;
         player.body.velocity_y = 0.0;
         player.body.on_ground = false;
+        if std::mem::replace(&mut player.grounded, false) {
+            self.swarm
+                .conductor
+                .set_grounded(self.id, false, std::time::Instant::now());
+        }
         player.yaw = yaw;
         player.pitch = pitch;
         self.behaviour.reset_path();
