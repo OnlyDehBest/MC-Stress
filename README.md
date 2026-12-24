@@ -30,7 +30,7 @@ There are no headless game clients and no Node runtime. Each bot is a small asyn
 - **Player activity**: chat, commands, arm swings, block mining, attacks on nearby mobs and item use, each on a timer.
 - **Stress modules**: join/quit churn, periodic teleports, creative flight, block building and projectiles, stacked on any bot model.
 - **Seven bot models**: from a parked connection to a sprinting explorer that streams fresh chunks.
-- **Live dashboard**: bots online and moving, server TPS and MSPT, ping, kicks and errors, chunks received and a load-over-time chart, pushed over WebSocket every second.
+- **Live dashboard**: separate MSPT, TPS, bots and ping charts with a shared cursor and CSV export, breaking point, kicks and errors, pushed over WebSocket every second. Light and dark theme, English and Italian, laid out for phones too.
 - **Breaking-point detection**: flags the load at which the server stays below 18 TPS or ping exceeds twice the baseline plus 60 ms for 12 seconds, or bots start being kicked or lost.
 - **Private link**: a random access key protects the dashboard, so you can reach it safely from your phone.
 - **Single binary**: the dashboard is embedded at compile time, with nothing extra to deploy.

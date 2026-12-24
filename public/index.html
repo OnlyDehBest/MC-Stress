@@ -4,135 +4,162 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MC-Stress</title>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
   <link rel="stylesheet" href="/style.css">
 </head>
-<body>
-  <div class="app">
-    <div class="topbar">
-      <svg class="logo" viewBox="0 0 32 32"><rect x=".5" y=".5" width="31" height="31" rx="9" fill="#1b1012" stroke="#3a2225"/><line x1="6" y1="18.5" x2="26" y2="18.5" stroke="#ff5c61" stroke-width="1.4" stroke-dasharray="2.2 2.2" opacity=".7"/><path d="M6 22.5l4.5-1.8 3.8 1.2L19 8.5l4 11.5 3-2" fill="none" stroke="#f0434a" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="19" cy="8.5" r="2.1" fill="#f0883e"/></svg>
-      <div class="crumb"><span>MC-Stress</span><span class="sep">›</span><b>Load console</b></div>
-      <span class="chip" id="engine">raw · multi-proto</span>
-      <span class="spacer"></span>
-      <span id="status" class="status"><span class="d"></span><span id="statusTxt">idle</span></span>
+<body data-view="setup">
+  <header class="topbar">
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect x=".5" y=".5" width="31" height="31" rx="6" fill="#1b1012" stroke="#3a2225"/><line x1="6" y1="18.5" x2="26" y2="18.5" stroke="#ff5c61" stroke-width="1.4" stroke-dasharray="2.2 2.2" opacity=".7"/><path d="M6 22.5l4.5-1.8 3.8 1.2L19 8.5l4 11.5 3-2" fill="none" stroke="#f0434a" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="19" cy="8.5" r="2.1" fill="#f0883e"/></svg>
+    <strong class="name">MC-Stress</strong>
+    <span class="chip" id="engine">multi-proto</span>
+    <span class="status" id="status"><span class="dot"></span><span id="statusTxt"></span><span id="clock"></span></span>
+    <button class="btn ghost" id="lang" type="button"></button>
+    <button class="btn ghost" id="theme" type="button" aria-label="Theme">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16a8 8 0 0 0 0-16z" fill="currentColor"/></svg>
+    </button>
+    <div class="run">
+      <button id="start" class="btn primary" type="button"><svg class="ico fill" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3l9 5-9 5z"/></svg><span data-i18n="start"></span></button>
+      <button id="stop" class="btn" type="button" disabled><svg class="ico fill" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1"/></svg><span data-i18n="stop"></span></button>
     </div>
+  </header>
 
-    <div class="head">
-      <div>
-        <h1>Load console</h1>
-        <p class="sub">Raw Minecraft clients (offline-mode) · view distance, dispersion and breaking point.</p>
-      </div>
-      <div class="actions">
-        <button id="start" class="btn pri"><svg class="ico fill" viewBox="0 0 16 16"><path d="M4 3l9 5-9 5z"/></svg>Start</button>
-        <button id="stop" class="btn sec" disabled><svg class="ico fill" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>Stop</button>
-      </div>
-    </div>
+  <nav class="tabs">
+    <button type="button" data-tab="setup" data-i18n="tabSetup"></button>
+    <button type="button" data-tab="monitor" data-i18n="tabMonitor"></button>
+  </nav>
 
-    <div class="stack">
-      <div class="panel">
-        <div class="bar">
-          <div class="fld"><label>Host</label><input id="host" value="localhost" style="width:120px"></div>
-          <div class="fld"><label>Port</label><input id="port" type="number" value="25565" style="width:78px"></div>
-          <div class="fld"><label>Nickname</label><input id="nickname" value="Bot" style="width:92px"></div>
-          <div class="fld"><label>Protocol mode</label>
-            <select id="protocolMode" style="width:136px;font-family:var(--fs)">
-              <option value="auto" selected>auto (detect)</option>
-              <option value="manual">manual</option>
-            </select>
+  <main class="layout">
+    <aside class="config">
+      <fieldset id="form">
+        <details class="panel" open>
+          <summary data-i18n="secTarget"></summary>
+          <div class="grid">
+            <label class="fld w4"><span data-i18n="host"></span><input id="host" value="localhost" autocomplete="off" spellcheck="false"></label>
+            <label class="fld w2"><span data-i18n="port"></span><input id="port" type="number" value="25565"></label>
+            <label class="fld w3"><span data-i18n="nickname"></span><input id="nickname" value="Bot" autocomplete="off" spellcheck="false"></label>
+            <label class="fld w3"><span data-i18n="protocolMode"></span>
+              <select id="protocolMode">
+                <option value="auto" selected data-i18n="protocolAuto"></option>
+                <option value="manual" data-i18n="protocolManual"></option>
+              </select>
+            </label>
+            <label class="fld w6" data-show="manual"><span data-i18n="protocol"></span><input id="protocol" type="number" placeholder="779"></label>
           </div>
-          <div class="fld"><label>Protocol</label><input id="protocol" type="number" placeholder="auto" style="width:80px" disabled></div>
-          <div class="fld"><label>Bots</label><input id="target" type="number" value="120"></div>
-          <div class="fld"><label>Batch</label><input id="step" type="number" value="10"></div>
-          <div class="fld"><label>Interval ms</label><input id="intervalMs" type="number" value="2000"></div>
-          <div class="fld"><label>View distance</label><input id="viewDistance" type="number" value="8"></div>
-          <div class="fld"><label>Spread s</label><input id="spreadSeconds" type="number" value="6"></div>
-          <div class="fld wide"><label>Bot model</label>
-            <select id="mode">
-              <option value="idle">idle — connect only, hold at spawn</option>
-              <option value="sentry" selected>sentry — disperse then hold (light)</option>
-              <option value="spread">spread — disperse wide, then hold</option>
-              <option value="wanderer">wanderer — disperse then gentle wander</option>
-              <option value="movement">movement — constant in-place movement</option>
-              <option value="runner">runner — constant roaming, streams chunks</option>
-              <option value="voyager">voyager — fast travel, max chunk load</option>
-            </select>
+        </details>
+
+        <details class="panel" open>
+          <summary data-i18n="secRamp"></summary>
+          <div class="grid">
+            <label class="fld w2"><span data-i18n="bots"></span><input id="target" type="number" value="120" min="1"></label>
+            <label class="fld w2"><span data-i18n="batch"></span><input id="step" type="number" value="10" min="1"></label>
+            <label class="fld w2"><span data-i18n="interval"></span><input id="intervalMs" type="number" value="2000" min="0"></label>
+            <label class="fld w3"><span data-i18n="viewDistance"></span><input id="viewDistance" type="number" value="8" min="2"></label>
+            <label class="fld w3"><span data-i18n="spread"></span><input id="spreadSeconds" type="number" value="6" min="0"></label>
           </div>
-          <div class="fld"><label>Chat message</label><input id="chatMessage" placeholder="(off)" style="width:150px"></div>
-          <div class="fld"><label>Command</label><input id="command" placeholder="spawn; home; shop" style="width:160px"></div>
-          <div class="fld"><label>Swing</label>
-            <select id="swing" style="width:76px;font-family:var(--fs)"><option value="off" selected>off</option><option value="on">on</option></select>
+        </details>
+
+        <details class="panel" open>
+          <summary data-i18n="secBehaviour"></summary>
+          <div class="grid">
+            <label class="fld w6"><span data-i18n="model"></span>
+              <select id="mode">
+                <option value="idle" data-i18n="modeIdle"></option>
+                <option value="sentry" selected data-i18n="modeSentry"></option>
+                <option value="spread" data-i18n="modeSpread"></option>
+                <option value="wanderer" data-i18n="modeWanderer"></option>
+                <option value="movement" data-i18n="modeMovement"></option>
+                <option value="runner" data-i18n="modeRunner"></option>
+                <option value="voyager" data-i18n="modeVoyager"></option>
+              </select>
+            </label>
+            <label class="tog w3"><input type="checkbox" id="swing"><span data-i18n="swing"></span></label>
+            <label class="tog w3"><input type="checkbox" id="interact"><span data-i18n="interact"></span></label>
+            <label class="tog w3"><input type="checkbox" id="attack"><span data-i18n="attack"></span></label>
+            <label class="tog w3"><input type="checkbox" id="mine"><span data-i18n="mine"></span></label>
+            <label class="fld w3" data-show="attack"><span data-i18n="attackEvery"></span><input id="attackSeconds" type="number" step="0.25" min="0.25"></label>
+            <label class="fld w3" data-show="mine"><span data-i18n="mineEvery"></span><input id="mineSeconds" type="number" step="0.25" min="0.25"></label>
+            <label class="fld w6"><span data-i18n="command"></span><input id="command" placeholder="spawn; home; shop" autocomplete="off" spellcheck="false"></label>
+            <label class="fld w4"><span data-i18n="chat"></span><input id="chatMessage" autocomplete="off"></label>
+            <label class="fld w2"><span data-i18n="actionsEvery"></span><input id="actionSeconds" type="number" value="5" min="0.5" step="0.5"></label>
           </div>
-          <div class="fld"><label>Mine</label>
-            <select id="mine" style="width:76px;font-family:var(--fs)"><option value="off" selected>off</option><option value="on">on</option></select>
+        </details>
+
+        <details class="panel">
+          <summary><span data-i18n="secModules"></span><span class="count" id="moduleCount" hidden></span></summary>
+          <div class="grid">
+            <p class="note w6" data-i18n="modulesNote"></p>
+            <label class="fld w6"><span data-i18n="churn"></span><input id="churnSeconds" type="number" min="0" value="0"></label>
+            <label class="fld w3"><span data-i18n="teleport"></span><input id="teleportSeconds" type="number" min="0" value="0"></label>
+            <label class="fld w3"><span data-i18n="range"></span><input id="teleportRange" type="number" min="100" value="3000"></label>
+            <label class="tog w6"><input type="checkbox" id="flight"><span data-i18n="flight"></span></label>
+            <label class="tog w3"><input type="checkbox" id="build"><span data-i18n="build"></span></label>
+            <label class="fld w3"><span data-i18n="buildEvery"></span><input id="buildSeconds" type="number" min="0.25" value="1.5" step="0.25"></label>
+            <label class="fld w3"><span data-i18n="throw"></span>
+              <select id="throw">
+                <option value="off" selected data-i18n="off"></option>
+                <option value="snowball" data-i18n="snowballs"></option>
+                <option value="egg" data-i18n="eggs"></option>
+              </select>
+            </label>
+            <label class="fld w3"><span data-i18n="throwEvery"></span><input id="throwSeconds" type="number" min="0.25" value="1" step="0.25"></label>
           </div>
-          <div class="fld"><label>Attack</label>
-            <select id="attack" style="width:76px;font-family:var(--fs)"><option value="off" selected>off</option><option value="on">on</option></select>
-          </div>
-          <div class="fld"><label>Interact</label>
-            <select id="interact" style="width:76px;font-family:var(--fs)"><option value="off" selected>off</option><option value="on">on</option></select>
-          </div>
-          <div class="fld"><label>Actions every s</label><input id="actionSeconds" type="number" value="5"></div>
-          <div class="fld"><label>Attack every s</label><input id="attackSeconds" type="number" step="0.25" placeholder="same" style="width:100px"></div>
-          <div class="fld"><label>Mine every s</label><input id="mineSeconds" type="number" step="0.25" placeholder="same" style="width:100px"></div>
-        </div>
+        </details>
+      </fieldset>
+    </aside>
+
+    <section class="monitor">
+      <div class="banner" id="opBanner" role="status" hidden><span data-i18n="opNeeded"></span> <code id="opCommand"></code></div>
+
+      <div class="metrics">
+        <article class="panel metric" data-metric="mspt">
+          <header><h2>MSPT</h2><span class="badge" hidden></span></header>
+          <p class="value">—</p>
+          <p class="hint"></p>
+          <svg role="img" aria-label="MSPT"></svg>
+        </article>
+        <article class="panel metric" data-metric="tps">
+          <header><h2>TPS</h2><span class="badge" hidden></span></header>
+          <p class="value">—</p>
+          <p class="hint"></p>
+          <svg role="img" aria-label="TPS"></svg>
+        </article>
+        <article class="panel metric" data-metric="bots">
+          <header><h2 data-i18n="botsOnline"></h2><span class="badge" hidden></span></header>
+          <p class="value">—</p>
+          <p class="hint"></p>
+          <svg role="img" aria-label="Bots"></svg>
+        </article>
+        <article class="panel metric" data-metric="ping">
+          <header><h2>Ping</h2><span class="badge" hidden></span></header>
+          <p class="value">—</p>
+          <p class="hint"></p>
+          <svg role="img" aria-label="Ping"></svg>
+        </article>
       </div>
+
+      <dl class="panel facts">
+        <div><dt data-i18n="breakingPoint"></dt><dd id="k-bp">—</dd></div>
+        <div><dt data-i18n="kicksErrors"></dt><dd id="k-err">—</dd></div>
+        <div><dt data-i18n="moving"></dt><dd id="k-moving">—</dd></div>
+        <div><dt data-i18n="rejoins"></dt><dd id="k-rejoins">—</dd></div>
+        <div><dt data-i18n="chunks"></dt><dd id="k-chunks">—</dd></div>
+        <div><dt data-i18n="onServer"></dt><dd id="k-online">—</dd></div>
+        <div class="wide"><dt data-i18n="version"></dt><dd id="k-version">—</dd></div>
+      </dl>
 
       <div class="panel">
         <div class="ph">
-          <h2><svg class="ico" viewBox="0 0 24 24"><path d="M13 3L5 14h6l-1 7 8-11h-6z"/></svg>Stress modules</h2>
-          <span class="rt" id="opState"></span>
+          <h2>Log</h2>
+          <button class="btn small" id="csv" type="button" disabled data-i18n="csv"></button>
         </div>
-        <div class="bar">
-          <div class="fld"><label>Join/quit every s</label><input id="churnSeconds" type="number" min="0" value="0" style="width:110px"></div>
-          <div class="fld"><label>Teleport every s</label><input id="teleportSeconds" type="number" min="0" value="0" style="width:110px"></div>
-          <div class="fld"><label>Teleport range</label><input id="teleportRange" type="number" min="0" value="3000" style="width:100px"></div>
-          <div class="fld"><label>Flight</label>
-            <select id="flight" style="width:76px;font-family:var(--fs)"><option value="off" selected>off</option><option value="on">on</option></select>
-          </div>
-          <div class="fld"><label>Build</label>
-            <select id="build" style="width:76px;font-family:var(--fs)"><option value="off" selected>off</option><option value="on">on</option></select>
-          </div>
-          <div class="fld"><label>Build every s</label><input id="buildSeconds" type="number" min="0" value="1.5" step="0.25" style="width:100px"></div>
-          <div class="fld"><label>Throw</label>
-            <select id="throw" style="width:110px;font-family:var(--fs)"><option value="off" selected>off</option><option value="snowball">snowballs</option><option value="egg">eggs</option></select>
-          </div>
-          <div class="fld"><label>Throw every s</label><input id="throwSeconds" type="number" min="0" value="1" step="0.25" style="width:100px"></div>
-        </div>
-        <p class="note">Modules stack on any bot model; 0 or off disables them. Teleport, flight, build and throw need <code>op Bot_1</code>. They generate terrain and change the world: use a test copy.</p>
+        <pre id="log"></pre>
       </div>
 
-      <div class="kpis">
-        <div class="kpi"><div class="sl">Bots online</div><div id="k-bots" class="sv">0<small> / 0</small></div></div>
-        <div class="kpi"><div class="sl">Moving</div><div id="k-moving" class="sv">0</div></div>
-        <div class="kpi"><div class="sl">Server TPS</div><div id="k-tps" class="sv">—</div></div>
-        <div class="kpi"><div class="sl">Ping</div><div id="k-lat" class="sv">—<small> ms</small></div></div>
-        <div class="kpi"><div class="sl">Breaking point</div><div id="k-bp" class="sv">—</div></div>
-        <div class="kpi"><div class="sl">Kicks / errors</div><div id="k-err" class="sv">0<small> / 0</small></div></div>
-        <div class="kpi"><div class="sl">Chunks received</div><div id="k-chunks" class="sv">0</div></div>
-        <div class="kpi"><div class="sl">Server MSPT</div><div id="k-mspt" class="sv">—</div></div>
-        <div class="kpi"><div class="sl">Online on server</div><div id="k-online" class="sv">—</div></div>
-        <div class="kpi"><div class="sl">Version</div><div id="k-version" class="sv">—</div></div>
-      </div>
+      <p class="foot" data-i18n="foot"></p>
+    </section>
+  </main>
 
-      <div class="panel">
-        <div class="ph">
-          <h2><svg class="ico" viewBox="0 0 24 24"><path d="M3 17l5-6 4 4 5-7 4 5"/></svg>Load over time</h2>
-          <span class="legend"><span><i style="background:var(--acc)"></i>bots</span><span><i style="background:var(--high)"></i>ping ms</span></span>
-          <span class="rt" id="clock">—</span>
-        </div>
-        <div class="chartpad">
-          <div class="chartbox"><svg id="chart" role="img" aria-label="Load over time"></svg></div>
-        </div>
-      </div>
-
-      <div class="panel">
-        <div class="ph"><h2><svg class="ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Log</h2></div>
-        <pre id="log"><span class="t">Idle.</span> Set the parameters and press Start.</pre>
-      </div>
-    </div>
-
-    <p class="foot">The server must run with <code>online-mode=false</code> and, for fast ramps, <code>connection-throttle: -1</code> in <code>bukkit.yml</code> (<code>paper-global.yml</code> on 26.4+). TPS is measured from the server's own time updates. MSPT comes from the tick-time samples that 1.20.5+ servers (not Folia) send to operators only: run <code>op Bot_1</code> once it has joined. In offline mode anyone can join with that name, so <code>deop</code> it after the test.</p>
-  </div>
+  <div class="tip" id="tip" hidden></div>
   <script src="/app.js"></script>
 </body>
 </html>
