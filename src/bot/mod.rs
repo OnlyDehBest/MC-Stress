@@ -17,6 +17,7 @@ use crate::model::BotModel;
 use crate::modules::{Modules, RosterGuard, Timer};
 use crate::physics::Body;
 use crate::protocol::{write_string, write_varint, Connection, Frame};
+use crate::reconnect::Reconnect;
 use crate::stats::CountGuard;
 use crate::swarm::BotSwarm;
 use crate::versions::ProtocolSpec;
@@ -48,6 +49,7 @@ pub struct BotConfig {
     pub attack: bool,
     pub interact: bool,
     pub action_interval: Duration,
+    pub reconnect_delay: Option<Duration>,
 }
 
 pub enum Ending {
@@ -142,24 +144,43 @@ struct Session {
     sequence: i32,
     dig: Option<Dig>,
     connected: Option<CountGuard>,
+    joined_at: Option<Instant>,
+    returning: bool,
     moving: Option<CountGuard>,
 }
 
 pub async fn run_bot(config: Arc<BotConfig>, id: u64, username: String, swarm: Arc<BotSwarm>) {
+    let mut retry = config.reconnect_delay.map(Reconnect::new);
+    let mut lost = false;
     loop {
-        let ending = match Session::open(config.clone(), id, swarm.clone()).await {
-            Ok(mut session) => session.run(&username).await,
-            Err(ending) => ending,
+        let (ending, joined_for) = match Session::open(config.clone(), id, swarm.clone()).await {
+            Ok(mut session) => {
+                session.returning = lost;
+                let ending = session.run(&username).await;
+                (ending, session.joined_at.map(|at| at.elapsed()))
+            }
+            Err(ending) => (ending, None),
         };
         swarm.stats.tps.release(id);
         swarm.stats.mspt.release(id);
-        if !matches!(ending, Ending::Left) {
+        let pause = if matches!(ending, Ending::Left) {
+            swarm.stats.rejoins.fetch_add(1, Ordering::Relaxed);
+            Duration::from_millis(rand::thread_rng().gen_range(REJOIN_MILLIS))
+        } else {
             swarm.report(&username, ending);
-            return;
-        }
-        swarm.stats.rejoins.fetch_add(1, Ordering::Relaxed);
-        let pause = rand::thread_rng().gen_range(REJOIN_MILLIS);
-        tokio::time::sleep(Duration::from_millis(pause)).await;
+            if !std::mem::replace(&mut lost, true) {
+                swarm.stats.lost_bots.fetch_add(1, Ordering::Relaxed);
+            }
+            let Some(retry) = retry.as_mut() else {
+                return;
+            };
+            let Some(pause) = retry.next_pause(joined_for) else {
+                swarm.log(format!("{username}: gave up reconnecting."));
+                return;
+            };
+            pause
+        };
+        tokio::time::sleep(pause).await;
     }
 }
 
@@ -206,6 +227,8 @@ impl Session {
             dig: None,
             compression_threshold: None,
             connected: None,
+            joined_at: None,
+            returning: false,
             moving: None,
             config,
             swarm,

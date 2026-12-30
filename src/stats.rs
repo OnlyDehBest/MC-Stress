@@ -22,6 +22,8 @@ pub struct Stats {
     pub chunks: AtomicUsize,
     pub corrections: AtomicUsize,
     pub rejoins: AtomicUsize,
+    pub reconnects: AtomicUsize,
+    pub lost_bots: AtomicUsize,
     pub tps: TpsMeter,
     pub mspt: MsptMeter,
 }
@@ -34,6 +36,8 @@ impl Stats {
             &self.chunks,
             &self.corrections,
             &self.rejoins,
+            &self.reconnects,
+            &self.lost_bots,
         ] {
             counter.store(0, Ordering::Relaxed);
         }

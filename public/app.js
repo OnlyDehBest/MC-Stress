@@ -17,7 +17,7 @@ const TEXT = {
     churn: 'Join/quit every s (0 = off)', teleport: 'Teleport every s', range: 'Teleport range', flight: 'Creative flight', build: 'Build', buildEvery: 'Build every s',
     throw: 'Throw', off: 'off', snowballs: 'snowballs', eggs: 'eggs', throwEvery: 'Throw every s',
     opNeeded: 'Waiting for operator rights. Run this on the server console:', botsOnline: 'Bots online',
-    breakingPoint: 'Breaking point', kicksErrors: 'Kicks / errors', moving: 'Moving', rejoins: 'Rejoins', chunks: 'Chunks received', onServer: 'Online on server', version: 'Server version',
+    breakingPoint: 'Breaking point', kicksErrors: 'Kicks / errors', moving: 'Moving', rejoins: 'Rejoins / reconnects', reconnect: 'Auto reconnect', reconnectDelay: 'Reconnect after s', chunks: 'Chunks received', onServer: 'Online on server', version: 'Server version',
     csv: 'Download CSV', breakingShort: 'breaks', ready: 'Set the target and press Start.', time: 'Time',
     good: 'Good', high: 'High', over: 'Over budget', low: 'Low', veryLow: 'Very low',
     budget: 'Tick budget 50 ms', nominal: 'Nominal 20', target: 'of {n}', peak: 'peak {n} ms',
@@ -36,7 +36,7 @@ const TEXT = {
     churn: 'Esci/rientra ogni s (0 = no)', teleport: 'Teletrasporto ogni s', range: 'Raggio', flight: 'Volo in creativa', build: 'Costruisci', buildEvery: 'Blocco ogni s',
     throw: 'Lancia', off: 'niente', snowballs: 'palle di neve', eggs: 'uova', throwEvery: 'Lancio ogni s',
     opNeeded: 'In attesa dei permessi operatore. Esegui nella console del server:', botsOnline: 'Bot online',
-    breakingPoint: 'Punto di rottura', kicksErrors: 'Kick / errori', moving: 'In movimento', rejoins: 'Rientri', chunks: 'Chunk ricevuti', onServer: 'Online sul server', version: 'Versione server',
+    breakingPoint: 'Punto di rottura', kicksErrors: 'Kick / errori', moving: 'In movimento', rejoins: 'Rientri / riconnessioni', reconnect: 'Riconnetti i kickati', reconnectDelay: 'Riconnetti dopo s', chunks: 'Chunk ricevuti', onServer: 'Online sul server', version: 'Versione server',
     csv: 'Scarica CSV', breakingShort: 'rottura', ready: 'Imposta il bersaglio e premi Avvia.', time: 'Tempo',
     good: 'Ok', high: 'Alto', over: 'Oltre il limite', low: 'Basso', veryLow: 'Molto basso',
     budget: 'Limite per tick 50 ms', nominal: 'Nominale 20', target: 'su {n}', peak: 'picco {n} ms',
@@ -84,7 +84,7 @@ function restore() {
 }
 
 function syncForm() {
-  const shown = { manual: $('protocolMode').value === 'manual', attack: $('attack').checked, mine: $('mine').checked };
+  const shown = { manual: $('protocolMode').value === 'manual', attack: $('attack').checked, mine: $('mine').checked, reconnect: $('reconnect').checked };
   for (const node of document.querySelectorAll('[data-show]')) node.hidden = !shown[node.dataset.show];
   const active = [
     Number($('churnSeconds').value) > 0,
@@ -164,7 +164,7 @@ function render(s) {
   $('k-err').textContent = s ? `${s.kicks ?? 0} / ${s.errors ?? 0}` : '—';
   $('k-err').className = (s?.kicks ?? 0) + (s?.errors ?? 0) > 0 ? 'crit' : '';
   $('k-moving').textContent = s ? number(s.moving ?? 0) : '—';
-  $('k-rejoins').textContent = s ? number(s.rejoins ?? 0) : '—';
+  $('k-rejoins').textContent = s ? `${number(s.rejoins ?? 0)} / ${number(s.reconnects ?? 0)}` : '—';
   $('k-chunks').textContent = s ? number(s.chunks ?? 0) : '—';
   $('k-online').textContent = s?.server?.online ?? '—';
   const version = s?.version ? s.version.split(' (')[0] : null;
@@ -375,6 +375,8 @@ function readConfig() {
     attackIntervalMs: millis('attackSeconds'),
     mineIntervalMs: millis('mineSeconds'),
     modules: readModules(),
+    reconnect: $('reconnect').checked,
+    reconnectDelaySeconds: Math.max(1, Math.round(Number($('reconnectDelaySeconds').value) || 5)),
   };
   if ($('protocolMode').value === 'manual') {
     const protocol = $('protocol').value.trim();

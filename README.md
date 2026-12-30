@@ -114,6 +114,10 @@ Every option is set from the dashboard.
 | Actions every s | `5` | Interval for all of the actions above |
 | Attack every s / Mine every s | same | Separate interval for attacks and mining |
 
+## Auto reconnect
+
+Bots that are kicked or lose the connection join again, after 5 s by default. The wait doubles (up to 60 s) until a session lasts a minute, and a bot gives up after 10 attempts in a row that never get in. Turn it off to see how many bots the server drops and keeps out. The breaking point counts each lost bot once.
+
 ## Stress modules
 
 Modules load the server harder than a real player would and stack on any bot model. All are off by default.
@@ -208,7 +212,7 @@ Every request needs the key, either as the `mcs_key` cookie or by visiting `/?ke
 curl -X POST http://localhost:3000/api/stop -H 'Cookie: mcs_key=YOUR_KEY'
 ```
 
-Other fields: `protocol`, `nickname`, `chatMessage`, `command`, `swing`, `mine`, `attack`, `interact`, `attackIntervalMs`, `mineIntervalMs`, `modules` (`churnSeconds`, `teleportSeconds`, `teleportRange`, `flight`, `build`, `buildIntervalMs`, `throw`: `off`/`snowball`/`egg`, `throwIntervalMs`).
+Other fields: `reconnect` (default `true`), `reconnectDelaySeconds` (default `5`), `protocol`, `nickname`, `chatMessage`, `command`, `swing`, `mine`, `attack`, `interact`, `attackIntervalMs`, `mineIntervalMs`, `modules` (`churnSeconds`, `teleportSeconds`, `teleportRange`, `flight`, `build`, `buildIntervalMs`, `throw`: `off`/`snowball`/`egg`, `throwIntervalMs`).
 
 Omitted fields use these defaults: `target` 20, `step` 5, `intervalMs` 3000, `viewDistance` 8, `spreadSeconds` 6, `mode` `sentry`, `actionIntervalMs` 5000.
 
@@ -231,6 +235,7 @@ src/
   behaviour.rs   movement decisions for each bot model
   model.rs       bot models and movement profiles
   modules.rs     stress modules and the operator bot that drives them
+  reconnect.rs   wait and give-up policy for bots that were kicked
   entities.rs    tracking of attackable entities
   slp.rs         Server List Ping (version detection, latency)
   text.rs        kick reason formatting

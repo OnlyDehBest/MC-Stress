@@ -174,6 +174,9 @@ impl Session {
                 self.connection.send(out.pong, body);
             } else if id == ids.login {
                 self.player.entity_id = reader.read_i32()?;
+                if self.joined_at.replace(Instant::now()).is_none() && self.returning {
+                    self.swarm.stats.reconnects.fetch_add(1, Ordering::Relaxed);
+                }
                 self.connected
                     .get_or_insert_with(|| CountGuard::enter(&self.swarm, |s| &s.connected));
                 if self.leave_at.is_none() {

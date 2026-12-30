@@ -10,6 +10,7 @@ mod modules;
 mod pathfind;
 mod physics;
 mod protocol;
+mod reconnect;
 mod slp;
 mod stats;
 mod swarm;

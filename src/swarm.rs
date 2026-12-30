@@ -44,6 +44,8 @@ pub struct StartRequest {
     pub attack_interval_ms: u64,
     pub mine_interval_ms: u64,
     pub modules: Modules,
+    pub reconnect: bool,
+    pub reconnect_delay_seconds: u64,
 }
 
 impl Default for StartRequest {
@@ -69,6 +71,8 @@ impl Default for StartRequest {
             attack_interval_ms: 0,
             mine_interval_ms: 0,
             modules: Modules::default(),
+            reconnect: true,
+            reconnect_delay_seconds: 5,
         }
     }
 }
@@ -247,6 +251,9 @@ impl BotSwarm {
             attack: request.attack,
             interact: request.interact,
             action_interval,
+            reconnect_delay: request
+                .reconnect
+                .then(|| Duration::from_secs(request.reconnect_delay_seconds.clamp(1, 300))),
         };
         if request.protocol.is_none() {
             config.spec = self.confirm_spec(&config, &nickname).await;
@@ -262,6 +269,7 @@ impl BotSwarm {
             (config.mine, "mine"),
             (config.attack, "attack"),
             (config.interact, "interact"),
+            (config.reconnect_delay.is_some(), "reconnect"),
         ]
         .iter()
         .filter_map(|(enabled, name)| enabled.then_some(*name))
@@ -430,6 +438,7 @@ impl BotSwarm {
     pub async fn publish(&self, status: Option<slp::ServerStatus>) {
         let stats = &self.stats;
         let connected = stats.connected.load(Ordering::Relaxed);
+        let lost = stats.lost_bots.load(Ordering::Relaxed);
         let errors = stats.errors.load(Ordering::Relaxed);
         let kicks = stats.kicks.load(Ordering::Relaxed);
         let running = self.running.load(Ordering::SeqCst);
@@ -440,9 +449,7 @@ impl BotSwarm {
             let mut point = self.breaking_point.lock().await;
             if running {
                 let dispatched = self.dispatched.load(Ordering::Relaxed);
-                if let Some(message) =
-                    point.observe(connected, dispatched, errors + kicks, tps, latency)
-                {
+                if let Some(message) = point.observe(connected, dispatched, lost, tps, latency) {
                     self.log(message);
                 }
             }
@@ -473,6 +480,7 @@ impl BotSwarm {
                     "chunks": stats.chunks.load(Ordering::Relaxed),
                     "corrections": stats.corrections.load(Ordering::Relaxed),
                     "rejoins": stats.rejoins.load(Ordering::Relaxed),
+                    "reconnects": stats.reconnects.load(Ordering::Relaxed),
                     "operator": operator,
                     "tps": tps,
                     "mspt": mspt.map(|mspt| mspt.average),
